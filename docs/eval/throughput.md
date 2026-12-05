@@ -1,7 +1,7 @@
 # 최대 배속 처리량 시험: MQTT → 수집기 → DB (2026-12-05)
 - 목적: 최대 배속(현실 1초 = 공장 60분)에서 MQTT나 DB가 밀리거나 메시지를 잃지 않는지 확인한다(명세 8절 1일차).
 - 데이터: 벤치 모드 시뮬레이터. L-01 설정을 복제한 설비 BENCH-01.., 시드 42, 교대 없이 24시간 가동(가장 무거운 경우), 센서 3종, 공장 시간 1분마다 1건. 실시간 시뮬레이터(L-01, 배속 10)도 같이 돌고 있는 상태에서 쟀다.
-- 방법: `docker compose up -d` 후 `uv run python scripts/throughput_test.py --machines 6 60 --seconds 30`
+- 방법: `docker compose up -d` 후 Dashboard 폴더에서 `uv run python scripts/throughput_test.py --machines 6 60 --seconds 30`
   - 현실 30초 동안 발행 → 보낸 센서 메시지 수와 DB(`sensor_reading`)에 저장된 수를 비교
   - 발행이 끝난 뒤 저장이 다 끝나기까지 걸린 시간을 잼
   - 통과 조건: 잃은 메시지 0, 실제 배속이 목표의 95% 이상

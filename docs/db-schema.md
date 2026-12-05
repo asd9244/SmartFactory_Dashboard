@@ -1,6 +1,6 @@
 # DB 스키마
 
-DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [db/init.sql](../db/init.sql). 시각은 모두 공장 시각이다.
+DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboard/db/init.sql). 시각은 모두 공장 시각이다.
 
 ## sensor_reading
 설비 센서 요약값. 가동 중에 공장 시간 1분마다 1건. 하이퍼테이블(7일 단위로 나눠 저장).
@@ -10,7 +10,7 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [db/init.sql](../db/init.sql). 시
 | ts | timestamptz | 공장 시각 |
 | machine_id | text | 설비 ID (예: L-01) |
 | metric | text | 센서 이름 (vibration_rms, spindle_current, spindle_temp 등) |
-| value | double | 센서 값. 단위는 `config/factory.yaml`의 `sensors.unit` |
+| value | double | 센서 값. 단위는 `Dashboard/config/factory.yaml`의 `sensors.unit` |
 
 ## machine_event
 설비 이벤트: 상태 변화, 가공 완료 등.

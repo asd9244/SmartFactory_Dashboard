@@ -1,11 +1,11 @@
 """처리량 시험: 최대 배속에서 MQTT -> 수집기 -> DB가 밀리지 않는지 잰다.
 
 준비: docker compose up -d 로 전체가 떠 있어야 한다.
-실행: uv run python scripts/throughput_test.py [--machines 6 60] [--seconds 30]
+실행(Dashboard 폴더에서): uv run python scripts/throughput_test.py [--machines 6 60] [--seconds 30]
 
 벤치 모드 시뮬레이터(설비 ID BENCH-xx, 교대 없이 24시간 가동)를 별도 컨테이너로 돌리고,
 보낸 센서 메시지 수와 DB에 저장된 수, 발행이 끝난 뒤 저장이 다 끝나기까지 걸린 시간을 잰다.
-결과 기록: docs/eval/throughput.md
+결과 기록: ../docs/eval/throughput.md
 """
 from __future__ import annotations
 
