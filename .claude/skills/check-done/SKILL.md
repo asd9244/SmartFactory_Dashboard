@@ -19,7 +19,9 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
 - 지금 돌고 있는 서비스를 기록해 둔다: 저장소 맨 위에서 `docker compose ps --services --status running`. 끝나고 다시 띄울 때 쓴다.
 
 ## 1. 테스트
-- `Dashboard/`에서 `uv run pytest -q`를 실행한다. 테스트 폴더를 따로 적지 않고 전부 돌린다.
+- `Dashboard/`에서 `uv run pytest -q -rs`를 실행한다. 테스트 폴더를 따로 적지 않고 전부 돌린다.
+  - DB 통합 테스트는 `TEST_DATABASE_URL`이 있을 때만 돈다. 0단계에서 db 서비스가 돌고 있었으면 `TEST_DATABASE_URL=postgresql://factory:factory@localhost:5432/postgres`를 붙여 실행한다. 테스트는 같은 서버에 시험용 DB(`factory_test`)를 따로 만들고 지우므로 공장 데이터는 건드리지 않는다.
+  - db가 꺼져 있었으면 그냥 실행하고, 건너뛴 테스트 수와 이유(`-rs` 출력)를 보고에 적는다.
 - 화면 코드는 `Dashboard/frontend/`에서 `npm ci` 뒤 `npm run build`로 타입 검사와 빌드를 확인한다.
 - 통과 수, 실패 수, 경고 수를 기록한다.
 

@@ -1,26 +1,91 @@
 # DB 스키마
 
 DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboard/db/init.sql). 시각은 모두 공장 시각이다.
+표를 바꾸면 기존 DB에는 반영되지 않는다. 개발 중에는 `docker compose down -v`로 지우고 다시 띄운다.
+
+진행률·실적·LOT 추적은 따로 적어 두지 않고 `machine_event`에서 계산한다. 같은 사실을 두 곳에 적어 어긋나는 일을 막기 위해서다.
 
 ## sensor_reading
-설비 센서 요약값. 가동 중에 공장 시간 1분마다 1건. 하이퍼테이블(7일 단위로 나눠 저장).
+설비 센서 값. 가공 중에 공장 시간 1분마다 1건. 검사기 Q-01의 `diameter`는 검사한 제품마다 1건. 하이퍼테이블(7일 단위).
 
 | 열 | 형 | 설명 |
 |---|---|---|
 | ts | timestamptz | 공장 시각 |
-| machine_id | text | 설비 ID (예: L-01) |
-| metric | text | 센서 이름 (vibration_rms, spindle_current, spindle_temp 등) |
-| value | double | 센서 값. 단위는 `Dashboard/config/factory.yaml`의 `sensors.unit` |
+| machine_id | text | 설비 ID (L-01, L-02, M-01, M-02, G-01, Q-01) |
+| metric | text | 센서 이름 (vibration_rms, spindle_current, spindle_temp, current, coolant_temp, diameter) |
+| value | double | 센서 값. 단위는 `Dashboard/config/factory.yaml`의 `sensor_profiles` |
 
 ## machine_event
-설비 이벤트: 상태 변화, 가공 완료 등.
+설비 이벤트.
 
 | 열 | 형 | 설명 |
 |---|---|---|
 | ts | timestamptz | 공장 시각 |
 | machine_id | text | 설비 ID |
-| event_type | text | `state`(상태 변화) 또는 `part_done`(가공 완료) |
-| data | jsonb | state: `{"state": "RUN"(가동)/"IDLE"(대기)/"HANDOVER"(교대 인수인계 정지)/"OFF"(비근무)}`, part_done: `{"product", "count"}` |
+| event_type | text | 아래 표 |
+| event_id | text | 이벤트 고유 번호(시뮬레이터 실행 ID-순번). 같은 이벤트가 두 번 와도 한 번만 저장 |
+| wo_id | text | 관련 작업지시 ID (없으면 NULL) |
+| lot_id | text | 관련 제품 LOT ID (없으면 NULL) |
+| data | jsonb | 이벤트 내용 |
+
+| event_type | 뜻 | data |
+|---|---|---|
+| state | 설비 상태가 바뀜 | `state`: RUN(가공), IDLE(대기), SETUP(셋업), MINOR_STOP(짧은 정지), TOOL_CHANGE(공구 교체), HANDOVER(인수인계, 계획 정지), OFF(비근무). 작업 중이면 `wo_id` |
+| wo_start | 작업지시 시작 | `wo_id`, `lot_id`, `seq` |
+| wo_done | 작업지시 완료(LOT 전체가 그 공정을 마침) | `wo_id`, `lot_id`, `seq`, `qty` |
+| part_done | 제품 한 개 가공 완료 | `wo_id`, `lot_id`, `piece`(LOT 안 번호), `product`, `cycle_min`. 검사(Q-01)면 `diameter`, `pass`도 |
+| tool_change | 공구 교체 | `wear`(교체 전 마모량) |
+
+## customer_order
+고객 주문. 2일차에는 설정 파일의 임시 주문(매일 08:00), 3일차부터 ERP 주문.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| order_id | text | 주문 ID (임시 주문: T<날짜>-<번호>) |
+| customer | text | 고객 |
+| product | text | 제품 코드 (A, B, C) |
+| qty | integer | 주문 수량(개) |
+| due_ts | timestamptz | 납기 |
+| created_ts | timestamptz | 주문 시각 |
+| source | text | 주문 출처: temp(임시 주문) |
+
+## product_lot
+제품 LOT: 주문을 최대 50개로 고르게 나눈 묶음. LOT 하나가 공정 4개를 함께 거친다.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| lot_id | text | 제품 LOT ID (<주문 ID>-L<번호>) |
+| order_id | text | 어느 주문의 LOT인지 |
+| product | text | 제품 코드 |
+| qty | integer | LOT 수량(개) |
+| material_lot | text | 쓴 환봉 LOT 번호. 2일차에는 재고 제한 없는 가상 번호 |
+| created_ts | timestamptz | 만든 시각 |
+
+## work_order
+작업지시: 제품 LOT 하나의 공정 하나를 설비 하나에서 한다. 진행 상황은 `machine_event`에서 계산한다.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| wo_id | text | 작업지시 ID (<LOT ID>-<공정 순번>) |
+| lot_id | text | 제품 LOT |
+| seq | integer | 공정 순번 (1 선반, 2 밀링, 3 연마, 4 검사) |
+| process | text | 공정 이름 |
+| machine_id | text | 배정한 설비 |
+| product | text | 제품 코드 |
+| qty | integer | 수량(개) |
+| planned_start | timestamptz | 계획 시작 |
+| planned_end | timestamptz | 계획 종료 |
+| created_ts | timestamptz | 만든 시각 |
+| dispatched_ts | timestamptz | 설비에 하달한 시각. NULL이면 아직 못 보냄(다음 주기에 다시 보낸다) |
+
+## sim_truth
+시뮬레이터 정답 기록. 예지보전 모델은 보지 않고 평가할 때만 쓴다.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| ts | timestamptz | 공장 시각 |
+| kind | text | `defect`(불량 발생과 원인) 또는 `tool_over_limit`(공구가 한계를 넘음) |
+| data | jsonb | defect: `{machine, lot_id, piece, cause: base\|tool_wear}`, tool_over_limit: `{machine, wear, life}` |
 
 ## sim_clock
 시뮬레이터의 현재 공장 시각. 한 줄만 있다.

@@ -13,7 +13,7 @@ from dataclasses import replace
 
 from . import config
 from .config import Shift
-from .core import Factory
+from .core import Factory, WorkOrder
 from .mqtt_io import MqttSink, connect
 from .runner import RealtimeRunner
 
@@ -27,7 +27,7 @@ def main() -> None:
     a = ap.parse_args()
 
     cfg = config.load()
-    base = cfg.machines[0]
+    base = next(m for m in cfg.machines if m.process == "선반")  # 센서 3종을 내는 선반을 복제
     cfg = replace(
         cfg,
         shifts=[Shift("bench", 0, 24 * 60)],
@@ -38,6 +38,9 @@ def main() -> None:
     client = connect(os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")), "bench")
     sink = MqttSink(client, cfg)
     factory = Factory(cfg, sink)
+    # 설비마다 아주 큰 작업지시 하나: 시험 내내 쉬지 않고 가공하게(셋업·공구 교체·짧은 정지는 그대로 생김)
+    for m in cfg.machines:
+        factory.submit(WorkOrder(f"WO-{m.id}", f"LOT-{m.id}", 1, m.process, m.id, "A", 1_000_000))
     runner = RealtimeRunner(factory, speed, [*cfg.speed_options, speed])
 
     stop = threading.Event()
@@ -57,6 +60,7 @@ def main() -> None:
         "factory_minutes": factory.now,
         "real_seconds": round(elapsed, 2),
         "sensor_messages": sink.sensor_published,
+        "sensor_messages_max": factory.now * a.machines * len(base.sensors),
         "published_total": sink.published,
         "msgs_per_sec": round(sink.published / elapsed, 1),
         "first_ts": cfg.factory_time(0).isoformat(),

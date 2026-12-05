@@ -23,8 +23,7 @@ class Shift:
 class MachineConfig:
     id: str
     process: str
-    product: str
-    sensors: dict[str, dict[str, Any]]
+    sensors: dict[str, dict[str, Any]]  # 공정별 센서 설정(sensor_profiles)
 
 
 @dataclass(frozen=True)
@@ -38,6 +37,7 @@ class FactoryConfig:
     uns: dict[str, str]
     handover_min: int
     shifts: list[Shift]
+    processes: list[str]
     products: dict[str, dict[str, Any]]
     machines: list[MachineConfig]
     raw: dict[str, Any] = field(repr=False, default_factory=dict)
@@ -48,6 +48,14 @@ class FactoryConfig:
 
     def machine(self, machine_id: str) -> MachineConfig | None:
         return next((m for m in self.machines if m.id == machine_id), None)
+
+    def std_time(self, product: str, process: str) -> float:
+        """표준 가공 시간(분/개)."""
+        return float(self.products[product]["times"][process])
+
+    def minutes_of(self, ts: datetime) -> float:
+        """공장 시각 -> 시뮬레이션 시각(분)."""
+        return (ts - self.start_time).total_seconds() / 60
 
 
 def _hhmm(s: str) -> int:
@@ -66,9 +74,10 @@ def parse(raw: dict[str, Any]) -> FactoryConfig:
         uns=dict(raw["uns"]),
         handover_min=int(raw.get("handover_min", 0)),
         shifts=[Shift(s["name"], _hhmm(s["start"]), int(s["hours"] * 60)) for s in raw["shifts"]],
+        processes=list(raw["processes"]),
         products=dict(raw["products"]),
         machines=[
-            MachineConfig(m["id"], m["process"], m["product"], dict(m["sensors"]))
+            MachineConfig(m["id"], m["process"], dict(raw["sensor_profiles"][m["process"]]))
             for m in raw["machines"]
         ],
         raw=raw,

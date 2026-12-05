@@ -1,7 +1,9 @@
 """REST API. 화면과 분리되어 있어서 나중에 로그인·LLM 질의를 붙이기 쉽다."""
 from __future__ import annotations
 
+import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -11,6 +13,9 @@ from pydantic import BaseModel
 
 from simulator import config as factory_config
 
+from .mes_api import router as mes_router
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
 TZ = ZoneInfo(CFG.raw.get("timezone", "Asia/Seoul"))
 
@@ -56,16 +61,24 @@ class Clock(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.cfg = CFG
     if not hasattr(app.state, "repo"):
         from .repo import PgRepo
-        app.state.repo = PgRepo(os.environ["DATABASE_URL"])
+        app.state.repo = PgRepo(os.environ["DATABASE_URL"], last_seq=len(CFG.processes))
     if not hasattr(app.state, "commander"):
-        from simulator.mqtt_io import speed_cmd_topic
+        from simulator.mqtt_io import speed_cmd_topic, workorder_cmd_topic
 
         from .commands import MqttCommander
         app.state.commander = MqttCommander(os.environ.get("MQTT_HOST", "localhost"),
-                                            int(os.environ.get("MQTT_PORT", "1883")), speed_cmd_topic(CFG))
+                                            int(os.environ.get("MQTT_PORT", "1883")), speed_cmd_topic(CFG),
+                                            lambda m: workorder_cmd_topic(CFG, m))
+    stop = threading.Event()
+    if getattr(app.state, "start_mes_loop", True):
+        # MES: 1초(현실)마다 공장 시각을 보고 임시 주문을 내고 작업지시를 하달한다
+        from .service import MesService, start_loop
+        start_loop(MesService(CFG, app.state.repo, app.state.commander), app.state.repo.clock, stop)
     yield
+    stop.set()
     for dep in (app.state.repo, app.state.commander):
         close = getattr(dep, "close", None)
         if close:
@@ -73,6 +86,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SmartFactory Dashboard API", lifespan=lifespan)
+app.include_router(mes_router)
 
 
 def repo(request: Request):

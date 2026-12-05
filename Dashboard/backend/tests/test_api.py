@@ -39,9 +39,10 @@ class FakeCommander:
 def client():
     app.state.repo = FakeRepo()
     app.state.commander = FakeCommander()
+    app.state.start_mes_loop = False
     with TestClient(app) as c:
         yield c
-    del app.state.repo, app.state.commander
+    del app.state.repo, app.state.commander, app.state.start_mes_loop
 
 
 def test_health(client):
@@ -50,8 +51,10 @@ def test_health(client):
 
 def test_machines(client):
     body = client.get("/api/machines").json()
-    assert body[0]["id"] == "L-01"
+    assert [m["id"] for m in body] == ["L-01", "L-02", "M-01", "M-02", "G-01", "Q-01"]
     assert {s["metric"] for s in body[0]["sensors"]} == {"vibration_rms", "spindle_current", "spindle_temp"}
+    assert {s["metric"] for s in body[4]["sensors"]} == {"vibration_rms", "current", "coolant_temp"}
+    assert [s["metric"] for s in body[5]["sensors"]] == ["diameter"]
 
 
 def test_sensors(client):

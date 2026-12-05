@@ -12,20 +12,31 @@ log = logging.getLogger(__name__)
 
 class Commander(Protocol):
     def set_speed(self, speed: float) -> None: ...
+    def send_work_order(self, machine_id: str, payload: dict) -> None: ...
 
 
 class MqttCommander:
-    def __init__(self, host: str, port: int, speed_topic: str) -> None:
+    def __init__(self, host: str, port: int, speed_topic: str, workorder_topic) -> None:
         self.speed_topic = speed_topic
+        self.workorder_topic = workorder_topic   # 설비 ID -> 토픽
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="backend")
         self.client.connect_async(host, port, keepalive=30)  # 브로커가 늦게 떠도 알아서 다시 붙는다
         self.client.loop_start()
 
-    def set_speed(self, speed: float) -> None:
+    def _publish(self, topic: str, payload: dict) -> None:
         if not self.client.is_connected():
             raise ConnectionError("MQTT 브로커에 연결되지 않음")
-        info = self.client.publish(self.speed_topic, json.dumps({"speed": speed}), qos=1)
+        info = self.client.publish(topic, json.dumps(payload, ensure_ascii=False), qos=1)
         info.wait_for_publish(timeout=3)
+        if not info.is_published():
+            raise ConnectionError("MQTT 발행 확인을 받지 못함")
+
+    def set_speed(self, speed: float) -> None:
+        self._publish(self.speed_topic, {"speed": speed})
+
+    def send_work_order(self, machine_id: str, payload: dict) -> None:
+        """작업지시 하달: 설비의 명령 토픽으로 보낸다."""
+        self._publish(self.workorder_topic(machine_id), payload)
 
     def close(self) -> None:
         self.client.loop_stop()

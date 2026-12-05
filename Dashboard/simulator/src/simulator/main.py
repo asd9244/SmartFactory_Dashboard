@@ -9,7 +9,7 @@ import threading
 
 from . import config
 from .core import Factory
-from .mqtt_io import MqttSink, connect, speed_cmd_topic
+from .mqtt_io import MqttSink, connect, parse_workorder, speed_cmd_topic, workorder_cmd_topic
 from .runner import RealtimeRunner
 
 log = logging.getLogger("simulator")
@@ -34,8 +34,17 @@ def main() -> None:
         except (ValueError, KeyError, TypeError) as e:
             log.warning("잘못된 배속 명령 %r: %s", msg.payload, e)
 
+    def on_workorder(_c, _u, msg):
+        try:
+            runner.submit(parse_workorder(msg.payload))
+        except (ValueError, KeyError, TypeError) as e:
+            log.warning("잘못된 작업지시 %r: %s", msg.payload[:200], e)
+
     client.message_callback_add(speed_cmd_topic(cfg), on_cmd)
-    client.subscribe(speed_cmd_topic(cfg), qos=1)
+    client.message_callback_add(workorder_cmd_topic(cfg), on_workorder)
+    subs = [(speed_cmd_topic(cfg), 1), (workorder_cmd_topic(cfg), 1)]
+    client.on_connect = lambda c, *_: c.subscribe(subs)  # 브로커가 재시작돼 다시 붙어도 구독을 되살린다
+    client.subscribe(subs)
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

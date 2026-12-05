@@ -12,7 +12,7 @@ import time
 import paho.mqtt.client as mqtt
 import psycopg
 
-from .parse import ClockRow, EventRow, SensorRow, parse
+from .parse import ClockRow, EventRow, SensorRow, TruthRow, parse
 
 log = logging.getLogger("collector")
 
@@ -40,15 +40,24 @@ class Writer:
         sensors = [r for r in rows if isinstance(r, SensorRow)]
         events = [r for r in rows if isinstance(r, EventRow)]
         clocks = [r for r in rows if isinstance(r, ClockRow)]
+        truths = [r for r in rows if isinstance(r, TruthRow)]
         with self.conn.cursor() as cur:
             if sensors:
                 with cur.copy("COPY sensor_reading (ts, machine_id, metric, value) FROM STDIN") as cp:
                     for r in sensors:
                         cp.write_row((r.ts, r.machine_id, r.metric, r.value))
             if events:
+                # 같은 이벤트가 두 번 오면(QoS1 재전송) event_id가 같으므로 두 번째는 버린다
                 cur.executemany(
-                    "INSERT INTO machine_event (ts, machine_id, event_type, data) VALUES (%s, %s, %s, %s)",
-                    [(r.ts, r.machine_id, r.event_type, json.dumps(r.data, ensure_ascii=False)) for r in events],
+                    "INSERT INTO machine_event (ts, machine_id, event_type, event_id, wo_id, lot_id, data) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (event_id) DO NOTHING",
+                    [(r.ts, r.machine_id, r.event_type, r.event_id, r.wo_id, r.lot_id,
+                      json.dumps(r.data, ensure_ascii=False)) for r in events],
+                )
+            if truths:
+                cur.executemany(
+                    "INSERT INTO sim_truth (ts, kind, data) VALUES (%s, %s, %s)",
+                    [(r.ts, r.kind, json.dumps(r.data, ensure_ascii=False)) for r in truths],
                 )
             if clocks:
                 last = max(clocks, key=lambda c: c.ts)
@@ -59,7 +68,7 @@ class Writer:
                     (last.ts, last.speed),
                 )
         self.conn.commit()
-        self.inserted += len(sensors) + len(events)
+        self.inserted += len(sensors) + len(events) + len(truths)
 
 
 def main() -> None:

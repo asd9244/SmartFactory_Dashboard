@@ -1,11 +1,12 @@
 """시뮬레이터 핵심을 현실 시간에 맞춰 돌리는 구동부. 입출력은 콜백으로 받는다."""
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from typing import Callable
 
-from .core import Factory
+from .core import Factory, WorkOrder
 
 
 class RealtimeRunner:
@@ -19,6 +20,18 @@ class RealtimeRunner:
         self._lock = threading.Lock()
         self._speed = self._check(speed)
         self._rebase = True
+        self._inbox: queue.Queue[WorkOrder] = queue.Queue()
+
+    def submit(self, wo: WorkOrder) -> None:
+        """다른 스레드(MQTT 수신)에서 불러도 된다. 다음 1분 경계에서 공장에 넣는다."""
+        self._inbox.put(wo)
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                self.factory.submit(self._inbox.get_nowait())
+            except queue.Empty:
+                return
 
     def _check(self, s: float) -> float:
         s = float(s)
@@ -46,6 +59,7 @@ class RealtimeRunner:
                 if self._rebase:
                     ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
                 speed = self._speed
+            self._drain()
             self.factory.run_until(self.factory.now + 1)
             ticks += 1
             if self.on_tick:

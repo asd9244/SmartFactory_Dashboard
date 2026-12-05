@@ -25,17 +25,73 @@ shifts:
   - {name: 주간, start: "08:00", hours: 12}
   - {name: 야간, start: "20:00", hours: 12}
 
-products:
-  A: {name: 샤프트 A, material: 탄소강 환봉,   times: {선반: 4, 밀링: 6,  연마: 5, 검사: 1}}
-  B: {name: 샤프트 B, material: 탄소강 환봉,   times: {선반: 6, 밀링: 8,  연마: 7, 검사: 1}}
-  C: {name: 샤프트 C, material: 스테인리스 환봉, times: {선반: 8, 밀링: 12, 연마: 9, 검사: 2}}
+# 모든 제품은 이 순서로 간다. 같은 공정 설비가 여럿이면 작업지시를 만들 때 하나를 고른다.
+processes: [선반, 밀링, 연마, 검사]
 
-# 1일차: 설비 1대. 2일차에 6대로 늘린다.
+products:
+  A: {name: 샤프트 A, material: 탄소강 환봉,   diameter_mm: 20.0, times: {선반: 4, 밀링: 6,  연마: 5, 검사: 1}}
+  B: {name: 샤프트 B, material: 탄소강 환봉,   diameter_mm: 25.0, times: {선반: 6, 밀링: 8,  연마: 7, 검사: 1}}
+  C: {name: 샤프트 C, material: 스테인리스 환봉, diameter_mm: 30.0, times: {선반: 8, 밀링: 12, 연마: 9, 검사: 2}}
+
+setup_min: [15, 30]       # 같은 설비에서 제품이 바뀌면 드는 셋업 시간(균등 분포 범위)
+
+minor_stop:               # 짧은 정지(소재 걸림 등): 가공 중에만, 조짐 없이 생기고 자동 복귀
+  per_day: 4              # 설비당 하루(가공 1380분 기준) 평균 횟수. 초안 3~5회의 가운데
+  minutes: [2, 5]         # 한 번 멈추는 시간 범위
+
+defect:                   # 기본 불량 확률(가공 1회당). 합계 약 1%. 불량은 검사(Q-01)에서만 드러난다
+  base_rate: {선반: 0.003, 밀링: 0.004, 연마: 0.003}
+
+inspection:
+  tolerance_mm: 0.02      # 외경 공차 ±0.02mm. 벗어나면 불합격
+  good_sd_mm: 0.004       # 양품의 측정 오차(표준편차)
+
+tool:                     # 공구 마모: 선반·밀링. 가공 개수에 비례해 쌓인다
+  processes: [선반, 밀링]
+  replace_every: 200      # 예방 교체 기준(마모량, 개 단위)
+  change_min: 10          # 공구 교체 시간 -> 마모 0
+  life_mean: 210          # 공구마다 실제 한계(수명)가 다르다: 정규분포 평균
+  life_sd: 20             #   표준편차. 한계가 교체 기준보다 짧은 공구는 교체 전에 한계를 넘는다
+  wear_per_piece: {A: 1.0, B: 1.0, C: 1.5}   # 스테인리스(C)는 공구가 빨리 닳는다
+  over_limit:             # 한계를 넘으면
+    defect_rate: 0.05     #   불량 확률 추가
+    slowdown: 1.15        #   가공 시간 배율(속도 저하)
+  sensor_gain:            # 마모량이 한계에 이르렀을 때 센서 값 증가량(마모량에 비례)
+    vibration_rms: 0.6
+    spindle_current: 1.5
+
+# 공정별 센서. base·running이 제품별로 다르다(제품에 따라 정상 범위가 다름. C는 전류가 높다).
+sensor_profiles:
+  선반:
+    vibration_rms:   {label: 진동(RMS),   unit: mm/s, base: {A: 1.2, B: 1.3, C: 1.5},    noise: 0.05}
+    spindle_current: {label: 스핀들 전류, unit: A,    base: {A: 8.0, B: 9.0, C: 11.5},   noise: 0.2}
+    spindle_temp:    {label: 스핀들 온도, unit: "°C", ambient: 25.0, running: {A: 45, B: 47, C: 52}, tau_min: 30, noise: 0.3}
+  밀링:
+    vibration_rms:   {label: 진동(RMS),   unit: mm/s, base: {A: 1.6, B: 1.7, C: 2.0},    noise: 0.06}
+    spindle_current: {label: 스핀들 전류, unit: A,    base: {A: 10.0, B: 11.0, C: 14.0}, noise: 0.25}
+    spindle_temp:    {label: 스핀들 온도, unit: "°C", ambient: 25.0, running: {A: 48, B: 50, C: 56}, tau_min: 30, noise: 0.3}
+  연마:
+    vibration_rms:   {label: 진동(RMS),   unit: mm/s, base: {A: 0.8, B: 0.85, C: 0.95},  noise: 0.03}
+    current:         {label: 전류,        unit: A,    base: {A: 6.0, B: 6.5, C: 7.5},    noise: 0.15}
+    coolant_temp:    {label: 냉각수 온도, unit: "°C", ambient: 20.0, running: {A: 23, B: 23.5, C: 24.5}, tau_min: 60, noise: 0.2}
+  검사:
+    diameter:        {label: 측정 외경,   unit: mm,   per_piece: true}   # 1분 요약이 아니라 검사한 제품마다 1건
+
 machines:
-  - id: L-01
-    process: 선반
-    product: A            # 1일차 임시: 작업지시 없이 이 제품을 계속 가공
-    sensors:
-      vibration_rms:   {label: 진동(RMS),   unit: mm/s, base: 1.2,  noise: 0.05}
-      spindle_current: {label: 스핀들 전류, unit: A,    base: 8.0,  noise: 0.2}
-      spindle_temp:    {label: 스핀들 온도, unit: "°C", ambient: 25.0, running: 45.0, tau_min: 30, noise: 0.3}
+  - {id: L-01, process: 선반}
+  - {id: L-02, process: 선반}
+  - {id: M-01, process: 밀링}
+  - {id: M-02, process: 밀링}
+  - {id: G-01, process: 연마}
+  - {id: Q-01, process: 검사}
+
+# 2일차 임시 주문(3일차에 ERP 주문으로 바꾼다). 매일 release_time에 아래 주문을 낸다.
+# 하루 연마 부하: 5x60 + 7x50 + 9x40 = 1010분 + 셋업 -> 연마 가동률 약 80%
+temp_orders:
+  release_time: "08:00"
+  due_days: 3             # 납기 = 주문일 + 3일
+  max_lot_size: 50        # 주문을 최대 50개 묶음(LOT)으로 고르게 나눈다
+  daily:
+    - {customer: 고객사1, product: A, qty: 60}
+    - {customer: 고객사2, product: B, qty: 50}
+    - {customer: 고객사3, product: C, qty: 40}
