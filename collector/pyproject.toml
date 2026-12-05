@@ -1,0 +1,13 @@
+[project]
+name = "collector"
+version = "0.1.0"
+description = "MQTT 구독 -> DB 묶음 저장"
+requires-python = ">=3.12"
+dependencies = [
+    "paho-mqtt>=2.1",
+    "psycopg[binary]>=3.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

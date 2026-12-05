@@ -1,0 +1,41 @@
+# 가상 공장 설정. 수치는 모두 초안 값이다. 코드에 박지 않고 여기서 바꾼다.
+# 시간 단위: 별도 표시가 없으면 공장 시간 "분".
+
+seed: 42                                  # 같은 시드 -> 같은 결과
+start_time: "2026-12-01T08:00:00+09:00"   # 시뮬레이션 0분에 해당하는 공장 시각
+timezone: "Asia/Seoul"
+
+speed:               # 배속: 현실 1초 = 공장 몇 분
+  default: 10
+  options: [10, 20, 30, 60]   # 화면에서 고를 수 있는 배속. 이 값만 받는다
+
+sensor_interval_min: 1    # 센서 요약값을 내는 주기
+clock_interval_min: 1     # 공장 시각을 알리는 주기
+
+# MQTT 토픽(UNS)의 ISA-95 계층: factory/{site}/{area}/{line}/{machine}/{metric}
+uns:
+  site: plant1
+  area: machining
+  line: line1
+
+# 2교대 12시간씩 24시간 가동. 각 교대 시작 후 handover_min 동안 인수인계로 설비가 멈춘다.
+# (하루 정지 = 교대 수 x handover_min = 60분). 가공 중이던 제품은 인수인계 뒤 이어서 가공한다.
+handover_min: 30
+shifts:
+  - {name: 주간, start: "08:00", hours: 12}
+  - {name: 야간, start: "20:00", hours: 12}
+
+products:
+  A: {name: 샤프트 A, material: 탄소강 환봉,   times: {선반: 4, 밀링: 6,  연마: 5, 검사: 1}}
+  B: {name: 샤프트 B, material: 탄소강 환봉,   times: {선반: 6, 밀링: 8,  연마: 7, 검사: 1}}
+  C: {name: 샤프트 C, material: 스테인리스 환봉, times: {선반: 8, 밀링: 12, 연마: 9, 검사: 2}}
+
+# 1일차: 설비 1대. 2일차에 6대로 늘린다.
+machines:
+  - id: L-01
+    process: 선반
+    product: A            # 1일차 임시: 작업지시 없이 이 제품을 계속 가공
+    sensors:
+      vibration_rms:   {label: 진동(RMS),   unit: mm/s, base: 1.2,  noise: 0.05}
+      spindle_current: {label: 스핀들 전류, unit: A,    base: 8.0,  noise: 0.2}
+      spindle_temp:    {label: 스핀들 온도, unit: "°C", ambient: 25.0, running: 45.0, tau_min: 30, noise: 0.3}

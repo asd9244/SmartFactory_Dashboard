@@ -1,0 +1,56 @@
+"""시뮬레이터 핵심을 현실 시간에 맞춰 돌리는 구동부. 입출력은 콜백으로 받는다."""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Callable
+
+from .core import Factory
+
+
+class RealtimeRunner:
+    """공장 시간 1분씩 진행하고, 배속(현실 1초 = 공장 speed분)에 맞춰 쉰다."""
+
+    def __init__(self, factory: Factory, speed: float, options: list[float],
+                 on_tick: Callable[[float, float], None] | None = None) -> None:
+        self.factory = factory
+        self.options = sorted(float(o) for o in options)
+        self.on_tick = on_tick
+        self._lock = threading.Lock()
+        self._speed = self._check(speed)
+        self._rebase = True
+
+    def _check(self, s: float) -> float:
+        s = float(s)
+        if s not in self.options:
+            raise ValueError(f"허용되지 않는 배속 {s:g} (가능: {', '.join(f'{o:g}' for o in self.options)})")
+        return s
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    def set_speed(self, s: float) -> float:
+        """허용 목록에 없는 배속이면 ValueError. 바꾸지 않는다."""
+        s = self._check(s)
+        with self._lock:
+            self._speed = s
+            self._rebase = True  # 기준점을 다시 잡아 배속 변경이 시각을 튀게 하지 않도록
+        return self._speed
+
+    def run(self, stop: threading.Event, max_ticks: int | None = None) -> int:
+        ticks = 0
+        ref_real = ref_sim = 0.0
+        while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
+            with self._lock:
+                if self._rebase:
+                    ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
+                speed = self._speed
+            self.factory.run_until(self.factory.now + 1)
+            ticks += 1
+            if self.on_tick:
+                self.on_tick(self.factory.now, speed)
+            wait = ref_real + (self.factory.now - ref_sim) / speed - time.monotonic()
+            if wait > 0:
+                stop.wait(wait)
+        return ticks

@@ -1,0 +1,14 @@
+[project]
+name = "simulator"
+version = "0.1.0"
+description = "가상 CNC 공장 이산 사건 시뮬레이터"
+requires-python = ">=3.12"
+dependencies = [
+    "simpy>=4.1",
+    "pyyaml>=6",
+    "paho-mqtt>=2.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

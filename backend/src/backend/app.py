@@ -1,0 +1,139 @@
+"""REST API. 화면과 분리되어 있어서 나중에 로그인·LLM 질의를 붙이기 쉽다."""
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel
+
+from simulator import config as factory_config
+
+CFG = factory_config.load()
+TZ = ZoneInfo(CFG.raw.get("timezone", "Asia/Seoul"))
+
+
+class SensorInfo(BaseModel):
+    metric: str
+    label: str
+    unit: str
+
+
+class MachineInfo(BaseModel):
+    id: str
+    process: str
+    sensors: list[SensorInfo]
+
+
+class Point(BaseModel):
+    ts: datetime
+    value: float
+
+
+class ShiftInfo(BaseModel):
+    name: str
+    start: str  # "08:00"
+    hours: float
+
+
+class SimSettings(BaseModel):
+    speed_options: list[float]
+    handover_min: int
+    shifts: list[ShiftInfo]
+
+
+class SpeedRequest(BaseModel):
+    speed: float
+
+
+class Clock(BaseModel):
+    factory_ts: datetime
+    speed: float
+    updated_at: datetime
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not hasattr(app.state, "repo"):
+        from .repo import PgRepo
+        app.state.repo = PgRepo(os.environ["DATABASE_URL"])
+    if not hasattr(app.state, "commander"):
+        from simulator.mqtt_io import speed_cmd_topic
+
+        from .commands import MqttCommander
+        app.state.commander = MqttCommander(os.environ.get("MQTT_HOST", "localhost"),
+                                            int(os.environ.get("MQTT_PORT", "1883")), speed_cmd_topic(CFG))
+    yield
+    for dep in (app.state.repo, app.state.commander):
+        close = getattr(dep, "close", None)
+        if close:
+            close()
+
+
+app = FastAPI(title="SmartFactory Dashboard API", lifespan=lifespan)
+
+
+def repo(request: Request):
+    return request.app.state.repo
+
+
+def commander(request: Request):
+    return request.app.state.commander
+
+
+@app.get("/api/health")
+def health(r=Depends(repo)):
+    return {"status": "ok", "db": r.ping()}
+
+
+@app.get("/api/machines", response_model=list[MachineInfo])
+def machines():
+    return [
+        MachineInfo(id=m.id, process=m.process,
+                    sensors=[SensorInfo(metric=k, label=v["label"], unit=v["unit"]) for k, v in m.sensors.items()])
+        for m in CFG.machines
+    ]
+
+
+@app.get("/api/sim", response_model=SimSettings)
+def sim_settings():
+    return SimSettings(
+        speed_options=CFG.speed_options,
+        handover_min=CFG.handover_min,
+        shifts=[ShiftInfo(name=s.name, start=f"{s.start_min // 60:02d}:{s.start_min % 60:02d}", hours=s.minutes / 60)
+                for s in CFG.shifts],
+    )
+
+
+@app.post("/api/sim/speed", status_code=202)
+def set_speed(req: SpeedRequest, c=Depends(commander)):
+    """배속 변경 요청. 시뮬레이터가 받아 적용하면 /api/clock의 speed가 바뀐다."""
+    if req.speed not in CFG.speed_options:
+        allowed = ", ".join(f"{o:g}" for o in CFG.speed_options)
+        raise HTTPException(400, f"허용되지 않는 배속 {req.speed:g} (가능: {allowed})")
+    try:
+        c.set_speed(req.speed)
+    except (ConnectionError, RuntimeError, ValueError) as e:
+        raise HTTPException(503, f"시뮬레이터에 명령을 보내지 못했습니다: {e}") from e
+    return {"requested_speed": req.speed}
+
+
+@app.get("/api/clock", response_model=Clock)
+def clock(r=Depends(repo)):
+    row = r.clock()
+    if row is None:
+        raise HTTPException(503, "시뮬레이터가 아직 공장 시각을 보내지 않았습니다")
+    return Clock(factory_ts=row[0].astimezone(TZ), speed=row[1], updated_at=row[2])
+
+
+@app.get("/api/machines/{machine_id}/sensors", response_model=list[Point])
+def sensors(machine_id: str, metric: str, since: datetime | None = None,
+            limit: int = Query(500, ge=1, le=5000), r=Depends(repo)):
+    m = CFG.machine(machine_id)
+    if m is None:
+        raise HTTPException(404, f"설비 없음: {machine_id}")
+    if metric not in m.sensors:
+        raise HTTPException(404, f"{machine_id}에 센서 없음: {metric}")
+    return [Point(ts=ts.astimezone(TZ), value=v) for ts, v in r.sensors(machine_id, metric, since, limit)]
