@@ -34,6 +34,11 @@ class FakeCommander:
             raise ConnectionError("끊김")
         self.sent.append(speed)
 
+    def set_paused(self, paused):
+        if not self.connected:
+            raise ConnectionError("끊김")
+        self.sent.append({"paused": paused})
+
     def send_fault(self, payload):
         if not self.connected:
             raise ConnectionError("끊김")
@@ -111,6 +116,18 @@ def test_set_speed_rejected(client, speed):
     r = client.post("/api/sim/speed", json={"speed": speed})
     assert r.status_code == 400
     assert app.state.commander.sent == []
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_pause_and_resume(client, paused):
+    r = client.post("/api/sim/pause", json={"paused": paused})
+    assert r.status_code == 202
+    assert app.state.commander.sent == [{"paused": paused}]
+
+
+def test_pause_broker_down(client):
+    app.state.commander.connected = False
+    assert client.post("/api/sim/pause", json={"paused": True}).status_code == 503
 
 
 def test_set_speed_broker_down(client):

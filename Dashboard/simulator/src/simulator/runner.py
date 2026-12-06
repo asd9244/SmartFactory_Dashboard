@@ -20,8 +20,12 @@ class RealtimeRunner:
 
     def __init__(self, factory: Factory, speed: float, options: list[float],
                  on_tick: Callable[[float, float], None] | None = None,
-                 on_submit: Callable[[float, Command], None] | None = None) -> None:
+                 on_submit: Callable[[float, Command], None] | None = None,
+                 on_pause: Callable[[float], None] | None = None, pause_heartbeat_s: float = 1.0) -> None:
         self.factory = factory
+        self.on_pause = on_pause            # 멈춰 있는 동안 pause_heartbeat_s(현실 초)마다 부른다(살아 있다는 신호)
+        self.pause_heartbeat_s = pause_heartbeat_s
+        self._paused = False
         self.on_submit = on_submit
         self.options = sorted(float(o) for o in options)
         self.on_tick = on_tick
@@ -62,6 +66,18 @@ class RealtimeRunner:
             self._rebase = True  # 기준점을 다시 잡아 배속 변경이 시각을 튀게 하지 않도록
         return self._speed
 
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, p: bool) -> bool:
+        """공장 시간을 멈추거나 다시 흐르게 한다. 멈춘 동안 받은 명령은 다시 흐를 때 넣는다."""
+        with self._lock:
+            if self._paused != bool(p):
+                self._paused = bool(p)
+                self._rebase = True  # 다시 흐를 때 멈춘 시간만큼 따라잡으려 서두르지 않게
+        return self._paused
+
     def step(self, speed: float | None = None) -> None:
         """공장 시간 1분: 받은 작업지시를 넣고, 1분 진행하고, on_tick을 부른다. 쉬지 않는다."""
         self._drain()
@@ -74,9 +90,15 @@ class RealtimeRunner:
         ref_real = ref_sim = 0.0
         while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
             with self._lock:
-                if self._rebase:
+                paused = self._paused
+                if not paused and self._rebase:
                     ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
                 speed = self._speed
+            if paused:
+                if self.on_pause:
+                    self.on_pause(self.factory.now)
+                stop.wait(self.pause_heartbeat_s)
+                continue
             self.step(speed)
             ticks += 1
             wait = ref_real + (self.factory.now - ref_sim) / speed - time.monotonic()

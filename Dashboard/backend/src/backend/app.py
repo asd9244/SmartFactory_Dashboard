@@ -61,6 +61,10 @@ class SpeedRequest(BaseModel):
     speed: float
 
 
+class PauseRequest(BaseModel):
+    paused: bool
+
+
 class Clock(BaseModel):
     factory_ts: datetime
     speed: float
@@ -163,6 +167,16 @@ def set_speed(req: SpeedRequest, c=Depends(commander)):
     except (ConnectionError, RuntimeError, ValueError) as e:
         raise HTTPException(503, f"시뮬레이터에 명령을 보내지 못했습니다: {e}") from e
     return {"requested_speed": req.speed}
+
+
+@app.post("/api/sim/pause", status_code=202)
+def set_paused(req: PauseRequest, c=Depends(commander)):
+    """공장 시간 멈춤·다시 흐름 요청. 멈춘 동안 /api/clock의 speed는 0이고 공장 시각은 그대로다."""
+    try:
+        c.set_paused(req.paused)
+    except (ConnectionError, RuntimeError, ValueError) as e:
+        raise HTTPException(503, f"시뮬레이터에 명령을 보내지 못했습니다: {e}") from e
+    return {"requested_paused": req.paused}
 
 
 @app.get("/api/clock", response_model=Clock)

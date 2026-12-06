@@ -152,5 +152,5 @@ docker compose의 `history` 단계가 DB가 비어 있을 때 한 번 만든다(
 | 열 | 형 | 설명 |
 |---|---|---|
 | factory_ts | timestamptz | 현재 공장 시각 |
-| speed | double | 현재 배속 (현실 1초 = 공장 몇 분) |
+| speed | double | 현재 배속 (현실 1초 = 공장 몇 분). 0이면 멈춤(멈춘 동안 1초마다 같은 공장 시각으로 갱신) |
 | updated_at | timestamptz | 마지막 갱신 현실 시각 (시뮬레이터가 살아 있는지 판단용) |

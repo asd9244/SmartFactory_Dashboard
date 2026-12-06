@@ -45,7 +45,7 @@ CREATE TABLE sim_clock (
 );
 COMMENT ON TABLE  sim_clock            IS '시뮬레이터의 현재 공장 시각. 한 줄만 있다';
 COMMENT ON COLUMN sim_clock.factory_ts IS '현재 공장 시각';
-COMMENT ON COLUMN sim_clock.speed      IS '현재 배속 (현실 1초 = 공장 몇 분)';
+COMMENT ON COLUMN sim_clock.speed      IS '현재 배속 (현실 1초 = 공장 몇 분). 0이면 멈춤';
 COMMENT ON COLUMN sim_clock.updated_at IS '마지막 갱신 현실 시각 (시뮬레이터가 살아 있는지 판단용)';
 
 CREATE TABLE customer_order (

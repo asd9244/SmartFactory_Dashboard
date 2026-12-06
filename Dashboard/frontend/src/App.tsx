@@ -65,6 +65,7 @@ export default function App() {
           </nav>
           <div className="clock" aria-live="polite">
             <span title="공장 시각"><strong>{clock ? formatMD(clock.factory_ts) : "—"}</strong></span>
+            {clock?.speed === 0 && <span className="tag stop" style={{ margin: 0 }}>멈춤</span>}
             <SpeedControl options={sim?.speed_options ?? []} current={clock?.speed} />
             <span className={`live${live.connected ? " on" : ""}`} title="실시간 연결 방식">
               <i aria-hidden />{live.connected ? "실시간" : "재연결 중"}

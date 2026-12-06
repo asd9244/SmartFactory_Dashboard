@@ -125,3 +125,14 @@ def test_half_written_last_line_is_ignored(tmp_path):
 def test_changed_config_is_detected(tmp_path):
     Journal(tmp_path, FP).close()
     assert Journal(tmp_path, "other").restored.fingerprint == FP
+
+
+def test_pause_state_is_restored(tmp_path):
+    j = Journal(tmp_path, FP)
+    j.pause(True)
+    j.close()
+    assert Journal(tmp_path, FP).restored.paused
+    j2 = Journal(tmp_path, FP)
+    j2.pause(False)
+    j2.close()
+    assert not Journal(tmp_path, FP).restored.paused

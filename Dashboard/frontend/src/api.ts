@@ -179,6 +179,7 @@ export const api = {
     return get<WorkOrder[]>(`/api/work-orders?${q}`);
   },
   setSpeed: (speed: number) => post<{ requested_speed: number }>("/api/sim/speed", { speed }),
+  setPaused: (paused: boolean) => post<{ requested_paused: boolean }>("/api/sim/pause", { paused }),
   summary: (hours = 24) => get<Summary>(`/api/summary?hours=${hours}`),
   orders: (limit = 200) => get<Order[]>(`/api/orders?limit=${limit}`),
   addOrder: (o: { customer: string; product: string; qty: number; due_days: number }) =>

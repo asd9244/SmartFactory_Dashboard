@@ -5,7 +5,7 @@
 
 파일 (state_dir 안):
 - run.json      실행 ID, 시드, 설정 지문. 처음 켤 때 한 번 쓴다
-- journal.jsonl 한 줄에 하나. recv(작업지시·고장 명령 받음), sub(공장에 넣음, 공장 시각 t), speed(배속 바뀜)
+- journal.jsonl 한 줄에 하나. recv(작업지시·고장 명령 받음), sub(공장에 넣음, 공장 시각 t), speed(배속 바뀜), pause(멈춤·다시 흐름)
 - clock.json    마지막으로 발행을 마친 공장 시각. 1분마다 덮어쓴다
 """
 from __future__ import annotations
@@ -40,6 +40,7 @@ class Restored:
     submits: list[tuple[float, Command]] = field(default_factory=list)  # 넣은 순서대로
     pending: list[Command] = field(default_factory=list)              # 받았지만 공장에 넣기 전에 꺼진 것
     speed: float | None = None
+    paused: bool = False                                               # 꺼질 때 멈춰 있었는지
 
     @property
     def is_new(self) -> bool:
@@ -82,6 +83,8 @@ class Journal:
                     r.submits.append((float(d["t"]), received[d["id"]]))
                 elif d["k"] == "speed":
                     r.speed = float(d["s"])
+                elif d["k"] == "pause":
+                    r.paused = bool(d["p"])
         r.pending = [item for key, item in received.items() if key not in submitted]
         return r
 
@@ -100,6 +103,9 @@ class Journal:
 
     def speed(self, s: float) -> None:
         self._append({"k": "speed", "s": s})
+
+    def pause(self, p: bool) -> None:
+        self._append({"k": "pause", "p": p})
 
     def clock(self, t: float) -> None:
         _atomic_write(self.dir / "clock.json", {"t": t})

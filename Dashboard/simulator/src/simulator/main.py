@@ -55,15 +55,26 @@ def main() -> None:
         if journal:
             journal.clock(t)  # 이 시각 앞까지는 발행을 마쳤다
 
+    # 멈춘 동안에는 1초마다 배속 0(= 멈춤)으로 공장 시각을 알린다. 화면은 이것으로 멈춘 것을 안다
     runner = RealtimeRunner(factory, speed, cfg.speed_options, on_tick=on_tick,
-                            on_submit=journal.submitted if journal else None)
+                            on_submit=journal.submitted if journal else None,
+                            on_pause=lambda t: sink.clock(t, 0))
+    if journal and journal.restored.paused:   # 멈춘 채로 꺼졌으면 멈춘 채로 켠다
+        runner.set_paused(True)
     if journal:
         for item in journal.restored.pending:  # 받았지만 넣기 전에 꺼진 작업지시·고장 명령
             runner.submit(item)
 
     def on_cmd(_c, _u, msg):
         try:
-            new = runner.set_speed(float(json.loads(msg.payload)["speed"]))
+            body = json.loads(msg.payload)
+            if "paused" in body:              # 멈춤·다시 흐름: {"paused": true|false}
+                p = runner.set_paused(bool(body["paused"]))
+                log.info("공장 시간 %s", "멈춤" if p else "다시 흐름")
+                if journal:
+                    journal.pause(p)
+                return
+            new = runner.set_speed(float(body["speed"]))
             log.info("배속 변경: %s", new)
             if journal:
                 journal.speed(new)
@@ -99,7 +110,8 @@ def main() -> None:
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    log.info("시작: 설비 %d대, 배속 %s, 시드 %s", len(cfg.machines), runner.speed, cfg.seed)
+    log.info("시작: 설비 %d대, 배속 %s, 시드 %s%s", len(cfg.machines), runner.speed, cfg.seed,
+             " (멈춘 채로)" if runner.paused else "")
     runner.run(stop)
     if journal:
         journal.close()

@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 
 class Commander(Protocol):
     def set_speed(self, speed: float) -> None: ...
+    def set_paused(self, paused: bool) -> None: ...
     def send_work_order(self, machine_id: str, payload: dict) -> None: ...
     def send_fault(self, payload: dict) -> None: ...
 
@@ -35,6 +36,10 @@ class MqttCommander:
 
     def set_speed(self, speed: float) -> None:
         self._publish(self.speed_topic, {"speed": speed})
+
+    def set_paused(self, paused: bool) -> None:
+        """배속 토픽으로 {"paused": true|false}를 보낸다. 시뮬레이터가 공장 시간을 멈추거나 다시 흐르게 한다."""
+        self._publish(self.speed_topic, {"paused": paused})
 
     def send_work_order(self, machine_id: str, payload: dict) -> None:
         """작업지시 하달: 설비의 명령 토픽으로 보낸다."""

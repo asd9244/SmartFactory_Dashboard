@@ -42,3 +42,25 @@ def test_speed_change_takes_effect():
     elapsed = time.monotonic() - t0
     # 0.3초 동안 약 3분, 남은 27분은 0.45초 -> 약 0.75초 (바뀌지 않았다면 3초)
     assert elapsed < 1.2
+
+
+def test_pause_stops_factory_time_and_resume_continues():
+    # 멈추면 공장 시각이 그대로이고 살아 있다는 신호(on_pause)만 나간다. 다시 흐르면 이어서 간다
+    beats = []
+    runner = RealtimeRunner(Factory(CFG, ListSink()), 60, CFG.speed_options,
+                            on_pause=beats.append, pause_heartbeat_s=0.05)
+    stop = threading.Event()
+    th = threading.Thread(target=runner.run, args=(stop,))
+    th.start()
+    time.sleep(0.2)
+    assert runner.set_paused(True)
+    time.sleep(0.1)                     # 진행 중이던 1분이 끝나기를 기다림
+    t_paused = runner.factory.now
+    time.sleep(0.4)
+    assert runner.factory.now == t_paused and len(beats) >= 3 and set(beats) == {t_paused}
+    assert not runner.set_paused(False)
+    time.sleep(0.3)
+    stop.set()
+    th.join()
+    # 다시 흐른 뒤 멈춘 시간을 따라잡으려 몰아서 가지 않는다: 0.3초 x 배속 60 = 약 18분
+    assert 5 < runner.factory.now - t_paused < 30
