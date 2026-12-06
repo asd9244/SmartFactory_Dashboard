@@ -38,7 +38,7 @@ def _log(run):
 def test_same_seed_same_history():
     a = simulate(CFG, 5, policy=Scheduled(SCHEDULE), tick_min=TICK)
     b = simulate(CFG, 5, policy=Scheduled(SCHEDULE), tick_min=TICK)
-    assert _log(a) == _log(b) and len(a.commander.log) > 100
+    assert _log(a) == _log(b) and len(a.commander.log) > 60   # 5일 동안 보낸 작업지시·명령(5일차부터 하나씩 보냄)
     assert a.repo.table_rows() == b.repo.table_rows()
 
 
@@ -48,7 +48,9 @@ def test_history_runs_the_whole_order_flow():
     rows = run.repo.table_rows()
     shipped = [r for r in rows["customer_order"] if r[8] is not None]
     assert len(shipped) >= len(rows["customer_order"]) - 8      # 마지막 2~3일 주문만 남는다
-    assert all(r[10] is not None for r in rows["work_order"])   # 모두 하달됨
+    done = {e.data["wo_id"] for e in sink.events if e.type == "wo_done"}
+    assert all(r[10] is not None for r in rows["work_order"] if r[0] in done)   # 끝난 작업지시는 모두 하달됐던 것
+    assert len(rows["schedule_run"]) > DAYS                     # 새 LOT·고장마다 다시 계획
     assert len(rows["purchase_order"]) > 2                      # 처음 재고 + 재주문 발주
     kinds = [(e.machine, e.type) for e in sink.events if e.type in ("breakdown", "maintenance")]
     assert ("M-02", "maintenance") in kinds and ("G-01", "breakdown") in kinds

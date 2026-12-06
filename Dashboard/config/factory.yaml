@@ -9,6 +9,7 @@ start_time: "2026-12-01T08:00:00+09:00"   # 실시간 모드가 시작하는 공
 history:
   days: 240                 # 시드 6개 시험에서 베어링 고장 30건째가 195~227일째 -> 240일이면 31~37건
   tick_min: 10              # MES·ERP 처리 주기(공장 시간 분). 실시간은 현실 1초마다(= 배속만큼의 공장 분)
+  scheduling_method: edd    # 과거 기간의 배정 방식. CP-SAT이면 처음 띄울 때 4~5분 걸려 EDD로 한다(결정 0023)
 timezone: "Asia/Seoul"
 
 speed:               # 배속: 현실 1초 = 공장 몇 분
@@ -139,6 +140,21 @@ materials:
 # 불량품에 든 비용은 양품에 나눠 얹힌다. 수치는 가상 값(시세 확인 안 함)
 cost:
   machine_hourly: {선반: 30000, 밀링: 40000, 연마: 50000, 검사: 20000}
+
+# 스케줄링(5일차, 결정 0023). 아직 설비에 보내지 않은 작업지시의 순서와 설비를 정한다
+scheduling:
+  method: cpsat             # cpsat(OR-Tools) | edd(납기 빠른 순, 비교 기준) | fifo(4일차까지: 만든 순서대로 바로 다 보냄)
+  auto_maintenance: true    # 예지보전 경고가 나면 계획 보전 명령을 보낸다(지금 깎는 제품을 마친 뒤 시작). 보전이 시작되면 재스케줄
+  dispatch_ahead: 1         # 설비마다 "보냈지만 아직 시작 안 한 작업"을 이만큼까지만 미리 보낸다. 나머지는 다시 계획할 수 있다
+  due_margin_hours: 8       # 안전 여유: 납기를 이만큼 앞당겨 계획한다(가공 시간 흔들림·고장 대비. 0/8/16/24 비교, docs/eval/5일차-스케줄링.md)
+  horizon_hours: 72         # 간트 차트에 보여 주는 앞으로의 기간(공장 시간)
+  weights:                  # 목표 = 지연 분 x tardiness + 셋업 분 x setup + LOT 완료 시각(분) x completion
+    tardiness: 10           #   납기 지연 1분 = 셋업 10분
+    setup: 1
+    completion: 0.01        #   지연·셋업이 같으면 일찍 끝나는 쪽(설비를 놀리지 않게)
+  cpsat:
+    max_deterministic_time: 2.0   # 계산량 한도(결정적 시간 단위). 실제 초가 아니라서 컴퓨터가 달라도 같은 답
+    seed: 0
 
 # 보전 정책(4일차, 명세 3절). 실시간 공장은 사후보전 + 화면의 "계획 보전" 버튼. 정책 비교는 scripts/day4_policy_compare.py
 maintenance_policy:

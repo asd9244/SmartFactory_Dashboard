@@ -142,3 +142,8 @@ button.primary:disabled { opacity: .5; cursor: wait; }
 .reason { margin: 4px 0 12px; padding-left: 20px; line-height: 1.7; }
 .maint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: middle; }
+
+/* 스케줄(5일차) 범례 */
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-secondary); margin: 4px 0 8px; }
+.legend .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.legend .swatch.plan { background: rgba(37, 125, 224, 0.28); border: 1px dashed #257de0; }

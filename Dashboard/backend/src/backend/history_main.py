@@ -24,7 +24,7 @@ from ml.model import PdmModel, score_all
 from simulator import config
 from simulator.journal import config_fingerprint
 
-from .history import simulate
+from .history import history_config, simulate
 from .pdm_store import SCORE_COLUMNS, score_row
 
 log = logging.getLogger("history")
@@ -36,6 +36,7 @@ COLUMNS = {
     "product_lot": "lot_id, order_id, product, qty, material_lot, created_ts, kind, material, issued_ts",
     "work_order": ("wo_id, lot_id, seq, process, machine_id, product, qty, planned_start, planned_end, created_ts, "
                    "dispatched_ts"),
+    "schedule_run": "run_id, ts, trigger, method, status, n_ops, tardy_min, setup_min, objective, items",
 }
 
 
@@ -147,7 +148,7 @@ def main() -> None:
         if not (model_dir / "pdm.pkl").exists():
             log.info("모델 파일이 없어 같은 시드로 %g일을 메모리에서 다시 돌려 학습합니다(DB는 건드리지 않음)", days)
             b = HourlyBuilder.for_config(cfg)
-            simulate(cfg, days, sinks=[b])
+            simulate(history_config(cfg), days, sinks=[b])
             b.flush()
             save_model(train(cfg, b), model_dir, cfg)
         log.info("과거 데이터가 이미 있습니다. 건너뜁니다")
@@ -158,7 +159,7 @@ def main() -> None:
     sink = DbSink(conn, cfg, run_id)
     builder = HourlyBuilder.for_config(cfg)
     log.info("과거 데이터 생성 시작: %s ~ %s (%g일, 시드 %d)", cfg.start_time.date(), cfg.live_start.date(), days, cfg.seed)
-    run = simulate(cfg, days, sinks=[sink, builder],
+    run = simulate(history_config(cfg), days, sinks=[sink, builder],
                    progress=lambda t: (t // 1440) % 30 == 0 and log.info("  %d일째", t // 1440))
     builder.flush()
     sink.flush()
@@ -167,6 +168,8 @@ def main() -> None:
             with cur.copy(f"COPY {table} ({COLUMNS[table]}) FROM STDIN") as cp:
                 for row in rows:
                     cp.write_row(row)
+        cur.execute("SELECT setval(pg_get_serial_sequence('schedule_run', 'run_id'), "
+                    "coalesce((SELECT max(run_id) FROM schedule_run), 0) + 1, false)")
     log.info("시뮬레이션·DB 쓰기 %.0f초: 센서 %d, 이벤트 %d, 정답 %d", time.monotonic() - t0,
              sink.counts["sensor"], sink.counts["event"], sink.counts["truth"])
     model = train(cfg, builder)

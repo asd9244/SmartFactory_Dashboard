@@ -4,6 +4,7 @@ import { ControlPage } from "./ControlPage";
 import { EquipmentPage } from "./EquipmentPage";
 import { MainPage } from "./MainPage";
 import { OrdersPage } from "./OrdersPage";
+import { SchedulePage } from "./SchedulePage";
 import { SensorPage } from "./SensorPage";
 import { SpeedControl } from "./SpeedControl";
 import { StatusPage } from "./StatusPage";
@@ -17,6 +18,7 @@ const PAGES = [
   { key: "equipment", label: "설비 상세" },
   { key: "work", label: "작업지시·실적" },
   { key: "orders", label: "주문·자재·원가" },
+  { key: "schedule", label: "스케줄" },
   { key: "sensor", label: "센서" },
   { key: "control", label: "제어" },
 ] as const;
@@ -61,6 +63,7 @@ export default function App() {
       {page === "equipment" && machines.length > 0 && <EquipmentPage machines={machines} live={live.data?.machines} />}
       {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} />}
       {page === "orders" && <OrdersPage />}
+      {page === "schedule" && <SchedulePage />}
       {page === "sensor" && machines.length > 0 && <SensorPage machines={machines} sim={sim} />}
       {page === "control" && machines.length > 0 && <ControlPage machines={machines} />}
     </div>

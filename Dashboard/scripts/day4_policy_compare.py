@@ -117,7 +117,7 @@ def metrics(cfg, run, col: Collect, days: float) -> dict:
 
 def run_one(args):
     seed, days, policy_name, param, model_path = args
-    cfg = config.parse({**config.load().raw, "seed": seed})
+    cfg = config.parse({**config.load().raw, "seed": seed, "scheduling": {"method": "fifo"}})
     col = Collect()
     policy, sinks = None, [col]
     if policy_name == "예방":
@@ -135,7 +135,7 @@ def run_one(args):
 
 
 def train(days):
-    cfg = config.parse({**config.load().raw, "seed": TRAIN_SEED})
+    cfg = config.parse({**config.load().raw, "seed": TRAIN_SEED, "scheduling": {"method": "fifo"}})
     b = HourlyBuilder.for_config(cfg)
     simulate(cfg, days, sinks=[b])
     b.flush()

@@ -185,7 +185,7 @@ def main():
     seeds = [int(s) for s in sys.argv[2:]] or [1001, 1002, 1003]
     base = config.load()
     t0 = time.perf_counter()
-    cfg = config.parse({**base.raw, "seed": TRAIN_SEED})
+    cfg = config.parse({**base.raw, "seed": TRAIN_SEED, "scheduling": {"method": "fifo"}})
     b, _ = generate(cfg, days)
     process_of = {m.id: m.process for m in cfg.machines}
     model = PdmModel.train(b.rows, b.marks, process_of, cfg.raw.get("pdm"))
@@ -195,7 +195,7 @@ def main():
     print("단순 임계값(원값):", {m: {k: round(v, 2) for k, v in d.items()} for m, d in model.raw_thr.items()})
     results = []
     for seed in seeds:
-        c = config.parse({**base.raw, "seed": seed})
+        c = config.parse({**base.raw, "seed": seed, "scheduling": {"method": "fifo"}})
         eb, truths = generate(c, days)
         r = evaluate(model, eb, truths, f"평가 시드 {seed}")
         report(r)

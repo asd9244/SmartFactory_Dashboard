@@ -92,13 +92,13 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 | lot_id | text | 제품 LOT |
 | seq | integer | 공정 순번 (1 선반, 2 밀링, 3 연마, 4 검사) |
 | process | text | 공정 이름 |
-| machine_id | text | 배정한 설비 |
+| machine_id | text | 배정한 설비. 아직 하달하지 않았으면 재스케줄 때 바뀔 수 있다 |
 | product | text | 제품 코드 |
 | qty | integer | 수량(개) |
-| planned_start | timestamptz | 계획 시작 |
+| planned_start | timestamptz | 계획 시작(셋업 시작). 하달 전이면 재스케줄 때 바뀐다 |
 | planned_end | timestamptz | 계획 종료 |
 | created_ts | timestamptz | 만든 시각 |
-| dispatched_ts | timestamptz | 설비에 하달한 시각. NULL이면 아직 못 보냄(다음 주기에 다시 보낸다) |
+| dispatched_ts | timestamptz | 설비에 하달한 시각. NULL이면 아직 안 보냄. 5일차부터 MES가 쥐고 있다가 설비마다 "보냈지만 시작 안 한 작업"이 `scheduling.dispatch_ahead`개보다 적을 때 계획 순서대로 하나씩 보낸다 |
 
 ## sim_truth
 시뮬레이터 정답 기록. 예지보전 모델은 보지 않고 평가할 때만 쓴다.
@@ -132,8 +132,19 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 | top_metric, top_resid, top_thr, slope6, product | 근거: 가장 벗어난 센서, 잔차, 주의 기준, 최근 6시간 변화, 제품 |
 | ratios | 센서별 잔차 ÷ 주의 기준 |
 
+## schedule_run
+재스케줄 기록(5일차). 새 LOT, 고장, 계획 보전 시작, 사용자 요청이 있을 때 아직 하달하지 않은 작업지시를 다시 계획할 때마다 1줄. 열 설명은 init.sql의 COMMENT.
+
+| 열 | 설명 |
+|---|---|
+| run_id, ts | 번호, 다시 계획한 공장 시각 |
+| trigger | 이유(쉼표로 여러 개): new_lot \| breakdown:<설비> \| maintenance:<설비> \| user |
+| method, status | cpsat \| edd, CP-SAT 결과(optimal \| feasible) 또는 edd |
+| n_ops, tardy_min, setup_min, objective | 다시 계획한 작업지시 수, 예상 납기 지연 합(안전 여유 반영, 근무 분), 예상 셋업 합(분), 목표 값 |
+| items | 계획 `[작업지시, 설비, LOT, 제품, 시작, 끝, 셋업 여부]` 목록 |
+
 ## 과거 데이터
-docker compose의 `history` 단계가 DB가 비어 있을 때 한 번 만든다(MQTT 안 거침). 설정의 `history.days`일(240일)을 같은 시드로 메모리에서 돌려 위 표들에 한꺼번에 쓰고, 시뮬레이터 이어 돌리기 기록을 남긴다. 그래서 실시간은 과거의 끝(설정의 start_time)부터 이어진다.
+docker compose의 `history` 단계가 DB가 비어 있을 때 한 번 만든다(MQTT 안 거침). 설정의 `history.days`일(240일)을 같은 시드로 메모리에서 돌려(배정은 `history.scheduling_method`, EDD) 위 표들에 한꺼번에 쓰고, 시뮬레이터 이어 돌리기 기록을 남긴다. 그래서 실시간은 과거의 끝(설정의 start_time)부터 이어진다.
 
 ## sim_clock
 시뮬레이터의 현재 공장 시각. 한 줄만 있다.

@@ -82,6 +82,22 @@ export type Reliability = {
   repair_h: number; mttr_h: number | null; by_cause: Record<string, number>; maintenance: number;
 };
 
+export type GanttBar = {
+  wo_id: string; lot_id: string; order_id: string; seq: number; machine_id: string; product: string; qty: number;
+  planned_start: string; planned_end: string; actual_start: string | null; actual_end: string | null; due_ts: string;
+  status: "done" | "running" | "queued" | "held";
+};
+export type GanttDown = { machine_id: string; state: "BREAKDOWN" | "MAINT"; start: string; end: string | null };
+export type RunItem = { wo_id: string; machine_id: string; lot_id: string; product: string; start: string; end: string; setup: boolean };
+export type ScheduleRun = {
+  run_id: number; ts: string; trigger: string; method: string; status: string; n_ops: number;
+  tardy_min: number; setup_min: number; items: RunItem[];
+};
+export type Gantt = {
+  now: string; method: string; window_start: string; window_end: string; machines: string[];
+  bars: GanttBar[]; downs: GanttDown[]; runs: ScheduleRun[];
+};
+
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${res.status} ${path}`);
@@ -129,6 +145,8 @@ export const api = {
     get<AlarmItem[]>(`/api/machines/${encodeURIComponent(machine)}/alarms?days=${days}`),
   reliability: (machine: string, days: number) =>
     get<Reliability>(`/api/machines/${encodeURIComponent(machine)}/reliability?days=${days}`),
+  schedule: (hoursBack = 24) => get<Gantt>(`/api/schedule?hours_back=${hoursBack}`),
+  reschedule: () => post<{ queued: boolean }>("/api/schedule/run", {}),
   maintain: (machine: string, kind: string) =>
     post<{ cmd_id: string }>(`/api/machines/${encodeURIComponent(machine)}/maintenance`, { kind }),
   sensors: (machine: string, metric: string, since?: string, limit = 500) => {

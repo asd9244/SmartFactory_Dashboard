@@ -185,3 +185,27 @@ COMMENT ON COLUMN pdm_score.top_thr        IS '근거: 그 센서의 주의 기�
 COMMENT ON COLUMN pdm_score.slope6         IS '근거: 그 센서 잔차의 최근 6시간(가공) 변화';
 COMMENT ON COLUMN pdm_score.product        IS '그 1시간에 가장 많이 깎은 제품';
 COMMENT ON COLUMN pdm_score.ratios         IS '센서별 잔차 / 주의 기준';
+
+CREATE TABLE schedule_run (
+    run_id      bigserial        PRIMARY KEY,
+    ts          timestamptz      NOT NULL,
+    trigger     text             NOT NULL,
+    method      text             NOT NULL,
+    status      text             NOT NULL,
+    n_ops       integer          NOT NULL,
+    tardy_min   double precision NOT NULL,
+    setup_min   double precision NOT NULL,
+    objective   double precision NOT NULL,
+    items       jsonb            NOT NULL
+);
+COMMENT ON TABLE  schedule_run           IS '재스케줄 기록(5일차): 아직 설비에 보내지 않은 작업지시를 다시 계획할 때마다 1줄';
+COMMENT ON COLUMN schedule_run.ts        IS '다시 계획한 공장 시각';
+COMMENT ON COLUMN schedule_run.trigger   IS '이유(쉼표로 여러 개): new_lot | breakdown:<설비> | maintenance:<설비> | user';
+COMMENT ON COLUMN schedule_run.method    IS 'cpsat | edd';
+COMMENT ON COLUMN schedule_run.status    IS 'CP-SAT 결과(optimal | feasible) 또는 edd';
+COMMENT ON COLUMN schedule_run.n_ops     IS '다시 계획한 작업지시 수';
+COMMENT ON COLUMN schedule_run.tardy_min IS '이 계획의 예상 납기 지연 합(LOT별, 근무 분)';
+COMMENT ON COLUMN schedule_run.setup_min IS '이 계획의 예상 셋업 시간 합(분)';
+COMMENT ON COLUMN schedule_run.objective IS '목표 값 = 지연 x 지연 무게 + 셋업 x 셋업 무게 + 완료 시각 x 작은 무게(설정 scheduling.weights)';
+COMMENT ON COLUMN schedule_run.items     IS '계획: [작업지시, 설비, LOT, 제품, 시작, 끝, 셋업 여부] 목록(시작 순)';
+CREATE INDEX schedule_run_ts ON schedule_run (ts DESC);

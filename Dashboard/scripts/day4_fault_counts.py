@@ -49,6 +49,6 @@ if __name__ == "__main__":
     days = int(sys.argv[1]) if len(sys.argv) > 1 else 270
     seeds = [int(s) for s in sys.argv[2:]] or [42, 7, 123, 1001, 1002, 1003]
     base = config.load()
-    got = [run(config.parse({**base.raw, "seed": s}), days) for s in seeds]
+    got = [run(config.parse({**base.raw, "seed": s, "scheduling": {"method": "fifo"}}), days) for s in seeds]
     ok = [g for g in got if g]
     print(f"베어링 30건째 날: 최소 {min(ok):.0f}, 최대 {max(ok):.0f}일 (시드 {len(ok)}/{len(seeds)}개 채움)")

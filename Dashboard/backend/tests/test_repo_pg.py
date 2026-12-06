@@ -93,9 +93,11 @@ def world():
 
 def test_every_work_order_was_dispatched_once(world):
     wos = world["client"].get("/api/work-orders", params={"limit": 2000}).json()
-    assert len(wos) == len(world["sent"]) > 100
-    assert all(w["dispatched_ts"] for w in wos)
-    assert len({p["wo_id"] for p in world["sent"]}) == len(world["sent"])
+    sent = {p["wo_id"] for p in world["sent"]}
+    assert len(sent) == len(world["sent"]) > 60                       # 같은 작업지시를 두 번 보내지 않음
+    assert {w["wo_id"] for w in wos if w["dispatched_ts"]} == sent      # 보낸 것만 "하달됨"
+    # 5일차: 안 보낸 작업지시는 MES가 쥐고 있다가 설비마다 하나씩 보낸다(scheduling.dispatch_ahead)
+    assert all(w["status"] != "DONE" for w in wos if not w["dispatched_ts"])
 
 
 def test_work_order_progress_matches_simulator(world):
@@ -212,7 +214,12 @@ def test_orders_ship_when_good_reaches_qty(world):
         if o["shipped_ts"]:
             # 출하 시각 = need번째 합격품 검사 시각
             got = CFG.minutes_of(__import__("datetime").datetime.fromisoformat(o["shipped_ts"]))
-            assert got == pytest.approx(passes[o["order_id"]][need - 1] if need > 0 else created, abs=1e-6)
+            exp = passes[o["order_id"]][need - 1] if need > 0 else created
+            if o["allocated"] and o["inspected"] >= o["make_qty"] and o["good"] < o["make_qty"]:
+                # 검사를 다 했는데 모자라 완제품 재고로 채운 주문: 채운 그 MES 주기에 출하(결정 0017)
+                assert exp - 1e-3 <= got <= exp + STEP   # DB 시각은 마이크로초 단위
+            else:
+                assert got == pytest.approx(exp, abs=1e-6)
             assert o["late"] == (o["margin_hours"] < 0)
         elif created < end - 3 * 1440:
             pytest.fail(f"{o['order_id']}: 3일 넘게 출하 안 됨")
@@ -294,3 +301,15 @@ def test_unit_cost_matches_direct_count(world):
         assert c["started"] == started and c["good"] == good
         assert c["unit_cost"] == pytest.approx(total / good, abs=0.1)
         assert c["material"] + c["processing"] + c["defect_loss"] == pytest.approx(c["unit_cost"], abs=0.3)
+
+
+def test_schedule_gantt_and_reschedule_request(world):
+    """5일차: 간트 차트(계획·실제), 재스케줄 기록, 다시 계획 요청."""
+    g = world["client"].get("/api/schedule", params={"hours_back": 72}).json()
+    assert g["method"] == CFG.raw["scheduling"]["method"]
+    assert g["bars"] and len(g["runs"]) == 2 and g["runs"][0]["run_id"] > g["runs"][1]["run_id"]
+    assert {b["status"] for b in g["bars"]} <= {"done", "running", "queued", "held"}
+    for b in g["bars"]:
+        assert (b["status"] == "done") == (b["actual_end"] is not None)
+        assert b["planned_end"] >= b["planned_start"]
+    assert world["client"].post("/api/schedule/run").status_code == 202

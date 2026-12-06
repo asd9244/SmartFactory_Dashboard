@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .erp import OrderGoods
@@ -195,6 +196,38 @@ ORDER BY e.ts OFFSET %s LIMIT 1""", (order_id, n - 1))
         with self.pool.connection() as conn:
             conn.execute("UPDATE work_order SET dispatched_ts = %s WHERE wo_id = %s", (ts, wo_id))
 
+    # ---- 스케줄(5일차) ----
+    def update_plan(self, rows: list[tuple[str, str, datetime, datetime]]) -> None:
+        """아직 보내지 않은 작업지시의 설비와 계획 시각을 바꾼다."""
+        if not rows:
+            return
+        with self.pool.connection() as conn, conn.transaction():
+            conn.cursor().executemany(
+                "UPDATE work_order SET machine_id = %s, planned_start = %s, planned_end = %s "
+                "WHERE wo_id = %s AND dispatched_ts IS NULL", [(m, a, b, w) for w, m, a, b in rows])
+
+    def insert_schedule_run(self, run: dict) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("INSERT INTO schedule_run (ts, trigger, method, status, n_ops, tardy_min, setup_min, objective, "
+                         "items) VALUES (%(ts)s, %(trigger)s, %(method)s, %(status)s, %(n_ops)s, %(tardy_min)s, "
+                         "%(setup_min)s, %(objective)s, %(items)s)", {**run, "items": Jsonb(run["items"])})
+
+    def schedule_runs(self, limit: int) -> list[dict]:
+        return self._all("SELECT * FROM schedule_run ORDER BY run_id DESC LIMIT %s", (limit,))
+
+    def gantt_wos(self, since: datetime) -> list[dict]:
+        """계획 끝이 since 뒤이거나 아직 안 끝난 작업지시: 계획 시각, 실제 시작·끝, 주문 납기."""
+        return self._all("""
+SELECT w.wo_id, w.lot_id, l.order_id, w.seq, w.machine_id, w.product, w.qty, w.planned_start, w.planned_end,
+       w.dispatched_ts, o.due_ts, ev.started_ts, ev.done_ts
+FROM work_order w JOIN product_lot l USING (lot_id) JOIN customer_order o ON o.order_id = l.order_id
+LEFT JOIN LATERAL (
+  SELECT min(e.ts) FILTER (WHERE e.event_type = 'wo_start') AS started_ts,
+         min(e.ts) FILTER (WHERE e.event_type = 'wo_done') AS done_ts
+  FROM machine_event e WHERE e.wo_id = w.wo_id) ev ON true
+WHERE w.planned_end >= %s OR w.created_ts >= %s - interval '7 days'
+ORDER BY w.machine_id, w.planned_start""", (since, since))
+
     # ---- MES 읽기 ----
     def work_orders(self, limit: int, machine_id: str | None = None, lot_id: str | None = None) -> list[dict]:
         where, args = [], []
@@ -254,11 +287,12 @@ LEFT JOIN (SELECT DISTINCT ON (e.machine_id) e.machine_id, w.product FROM machin
            ORDER BY e.machine_id, e.ts DESC) p USING (machine_id)""")
 
     def open_wos(self) -> list[dict]:
-        """끝나지 않은 작업지시(하달 순서대로)와 진행, 앞 공정이 끝난 시각."""
+        """끝나지 않은 작업지시와 진행, 앞 공정이 끝난 시각. 보낸 것은 하달 순서, 안 보낸 것은 계획 시작 순서."""
         return self._all("""
-SELECT w.wo_id, w.lot_id, w.seq, w.machine_id, w.product, w.qty, l.issued_ts,
+SELECT w.wo_id, w.lot_id, w.seq, w.process, w.machine_id, w.product, w.qty, l.issued_ts, o.due_ts,
+       w.dispatched_ts IS NOT NULL AS dispatched, w.planned_start,
        ev.produced, ev.started, prev.done_ts AS prev_done
-FROM work_order w JOIN product_lot l USING (lot_id)
+FROM work_order w JOIN product_lot l USING (lot_id) JOIN customer_order o ON o.order_id = l.order_id
 LEFT JOIN LATERAL (
   SELECT count(*) FILTER (WHERE e.event_type = 'part_done') AS produced,
          coalesce(bool_or(e.event_type = 'wo_start'), false) AS started,
@@ -268,7 +302,8 @@ LEFT JOIN LATERAL (
   SELECT min(e.ts) AS done_ts FROM machine_event e
   WHERE e.wo_id = w.lot_id || '-' || (w.seq - 1) AND e.event_type = 'wo_done') prev ON true
 WHERE NOT ev.done
-ORDER BY w.created_ts, w.lot_id, w.seq""")
+ORDER BY w.dispatched_ts IS NULL, w.dispatched_ts, CASE WHEN w.dispatched_ts IS NULL THEN w.planned_start END,
+         w.created_ts, w.lot_id, w.seq""")
 
     def open_order_lots(self) -> list[dict]:
         """출하 전 주문의 LOT: 자재를 내줬는지, 검사를 모두 마쳤는지와 그 시각."""

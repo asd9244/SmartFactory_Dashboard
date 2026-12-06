@@ -42,3 +42,13 @@ export const ORDER_STATUS: Record<string, string> = { WAIT_MATERIAL: "자재 대
 
 export const pct = (v: number | null | undefined, digits = 1) =>
   v === null || v === undefined ? "—" : `${(v * 100).toFixed(digits)}%`;
+
+// 제품 색(간트 차트): 범주 색 1~3을 고정 순서로. 글자는 색이 아니라 막대 안 제품 이름으로도 구분한다
+export const PRODUCT_COLOR: Record<string, string> = { A: "#257de0", B: "#f47230", C: "#00b894" };
+
+export const TRIGGER_TEXT: Record<string, string> = {
+  new_lot: "새 LOT", user: "사용자 요청", breakdown: "고장", maintenance: "계획 보전",
+};
+export const BAR_STATUS: Record<string, string> = {
+  done: "끝남", running: "가공 중", queued: "설비에 보냄(시작 전)", held: "MES 대기(다시 계획 가능)",
+};

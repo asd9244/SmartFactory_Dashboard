@@ -21,7 +21,9 @@ if ADMIN_URL:
     CFG = config.load()
     T0 = CFG.start_time
     OID = f"M{T0:%Y%m%d}"   # 그날 첫 주문 번호 앞부분(시뮬레이션 0시 = 과거 데이터 시작일)
-    TABLES = "machine_event, work_order, product_lot, purchase_order, customer_order, sim_clock, sim_truth"
+    TABLES = "machine_event, work_order, product_lot, purchase_order, customer_order, sim_clock, sim_truth, schedule_run"
+    # 2·3일차 MES 시험은 그때 방식(만든 순서대로 바로 다 보냄)으로 한다. 5일차 방식은 아래 hold 시험
+    CFG_FIFO = config.parse({**CFG.raw, "scheduling": {"method": "fifo"}})
 
 
 class FakeCommander:
@@ -44,6 +46,15 @@ def db():
 
 @pytest.fixture
 def env(db):
+    url, repo = db
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute(f"TRUNCATE {TABLES}")
+    cmd = FakeCommander()
+    return url, repo, cmd, MesService(CFG_FIFO, repo, cmd)
+
+
+@pytest.fixture
+def hold(db):
     url, repo = db
     with psycopg.connect(url, autocommit=True) as c:
         c.execute(f"TRUNCATE {TABLES}")
@@ -195,3 +206,40 @@ def test_forecast_shows_breakdown_as_delay_cause(env):
     after = svc.order_forecasts(T0 + timedelta(minutes=1))[f"{OID}-01"]
     assert after.end > before
     assert after.wait.kind == "breakdown" and after.wait.where == mill
+
+
+# ---- 5일차: 작업지시를 쥐고 계획 순서대로 하나씩 보낸다 ----
+def _queued(url):
+    """설비별 보냈지만 시작 안 한 작업지시 수."""
+    return dict(sql(url, "SELECT machine_id, count(*) FROM work_order w WHERE dispatched_ts IS NOT NULL AND NOT EXISTS "
+                         "(SELECT 1 FROM machine_event e WHERE e.wo_id = w.wo_id AND e.event_type = 'wo_start') GROUP BY 1"))
+
+
+def test_hold_sends_one_per_machine_in_plan_order(hold):
+    url, repo, cmd, svc = hold
+    for i, p in enumerate("ABCAB"):
+        svc.add_order(T0, f"고객사{i}", p, 40, 2 + i % 2)
+    svc.tick(T0)
+    assert all(n <= CFG.raw["scheduling"]["dispatch_ahead"] for n in _queued(url).values())
+    held = sql(url, "SELECT count(*) FROM work_order WHERE dispatched_ts IS NULL")[0][0]
+    assert held > 0                                                   # 나머지는 MES가 쥐고 있다
+    runs = sql(url, "SELECT trigger, method, status, n_ops FROM schedule_run")
+    assert len(runs) == 1 and runs[0][0] == "new_lot" and runs[0][1] == "cpsat" and runs[0][3] > 0
+    # 보낸 작업지시는 그 설비의 계획에서 가장 앞이다
+    for m, payload in cmd.sent:
+        first = sql(url, "SELECT min(planned_start) FROM work_order WHERE machine_id = %s", (m,))[0][0]
+        assert payload["planned_start"] == first.isoformat() or payload["seq"] > 1
+
+
+def test_breakdown_triggers_reschedule_and_moves_held_work(hold):
+    url, repo, cmd, svc = hold
+    for i in range(4):
+        svc.add_order(T0, f"고객사{i}", "A", 45, 3)
+    svc.tick(T0)
+    event(url, 1, "L-01", "state", state="BREAKDOWN", cause="random")
+    svc.tick(T0 + timedelta(minutes=2))
+    runs = sql(url, "SELECT trigger FROM schedule_run ORDER BY run_id")
+    assert runs[-1][0] == "breakdown:L-01"
+    svc.request_reschedule()
+    svc.tick(T0 + timedelta(minutes=3))
+    assert sql(url, "SELECT trigger FROM schedule_run ORDER BY run_id DESC LIMIT 1")[0][0] == "user"

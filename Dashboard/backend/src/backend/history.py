@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from simulator import config
 from simulator.config import FactoryConfig
 from simulator.core import Factory, FaultCommand, MachineEvent, SensorReading, Truth, WorkOrder
 
@@ -80,6 +81,14 @@ class HistoryRun:
     commander: DirectCommander
     end_t: float
     stats: dict = field(default_factory=dict)
+
+
+def history_config(cfg: FactoryConfig) -> FactoryConfig:
+    """과거 데이터용 설정: 배정 방식만 history.scheduling_method로 바꾼다(없으면 그대로)."""
+    method = (cfg.raw.get("history") or {}).get("scheduling_method")
+    if not method:
+        return cfg
+    return config.parse({**cfg.raw, "scheduling": {**(cfg.raw.get("scheduling") or {}), "method": method}})
 
 
 def simulate(cfg: FactoryConfig, days: float, sinks=(), policy: Policy | None = None,

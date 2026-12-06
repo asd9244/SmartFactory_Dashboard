@@ -5,6 +5,8 @@
 - 다시 켜면 특징을 맞게 세려고 설비별 마지막 공구 교체·부품 교체 시각부터 다시 읽는다.
   이미 넣은 점수는 다시 넣지 않는다(같은 설비·시각이면 건너뜀).
 - 수집기가 늦게 넣는 값을 놓치지 않으려고 공장 시각보다 MARGIN_MIN분 앞까지만 읽는다.
+- 5일차: 경고(보전 권고)로 새로 올라가면 on_warning(설비, 원인)을 부른다. backend는 여기서 계획 보전 명령을 보낸다.
+  다시 켤 때 예전 점수를 다시 계산해도 명령을 또 보내지 않도록, 켜기 전 마지막 점수 시각 뒤의 것만 본다.
 """
 from __future__ import annotations
 
@@ -35,6 +37,9 @@ class PdmService:
         self.last_ts: datetime | None = None
         self._pending: list = []
         self._lock = threading.Lock()
+        self.on_warning = None
+        self._level: dict[str, int] = {}
+        self._act_after: datetime | None = None
         self.load()
 
     @property
@@ -82,6 +87,7 @@ class PdmService:
                 self.last_ts = self._start()
                 if self.last_ts is None:
                     return 0
+                self._act_after = self.repo.pdm_last_score_ts()
                 log.info("예지보전 점수: %s부터 다시 읽는다", self.last_ts.isoformat())
             upto = now - timedelta(minutes=MARGIN_MIN)
             n = 0
@@ -98,11 +104,26 @@ class PdmService:
                         self.builder.add_event(m(ts), mid, a, b)
                 self.builder.flush()       # t1까지는 다 읽었으므로 마지막 시각도 처리해도 된다
                 rows = [score_row(self.cfg, self.model, sc) for sc in self._pending]
+                self._warn(self._pending)
                 self._pending = []
                 self.repo.insert_scores(rows, SCORE_COLUMNS)
                 n += len(rows)
                 self.last_ts = t1
             return n
+
+
+    def _warn(self, scores) -> None:
+        for sc in scores:
+            prev = self._level.get(sc.machine, 0)
+            self._level[sc.machine] = sc.level
+            if sc.level == 2 and prev < 2 and sc.cause and self.on_warning:
+                ts = self.cfg.factory_time(sc.t_end)
+                if self._act_after is None or ts > self._act_after:
+                    log.info("예지보전 경고: %s %s -> 계획 보전 명령", sc.machine, sc.cause)
+                    try:
+                        self.on_warning(sc.machine, sc.cause)
+                    except Exception:   # noqa: BLE001 - 명령 실패는 다음 경고 때 다시
+                        log.exception("계획 보전 명령 실패")
 
 
 def start_loop(service: PdmService, clock, stop: threading.Event, interval_s: float = 2.0) -> threading.Thread:

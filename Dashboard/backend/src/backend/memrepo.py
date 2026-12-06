@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from datetime import datetime
 
 from simulator.config import FactoryConfig
@@ -30,6 +32,7 @@ class MemRepo:
         self.machine_state: dict[str, tuple[datetime, str, str | None]] = {}
         self.machine_product: dict[str, str] = {}
         self._open_wos: set[str] = set()
+        self.runs: list[dict] = []                   # 재스케줄 기록(schedule_run)
 
     # ---- 시뮬레이터 이벤트(수집기 + DB 역할) ----
     def ingest(self, e: MachineEvent) -> None:
@@ -171,6 +174,16 @@ class MemRepo:
     def mark_dispatched(self, wo_id: str, ts: datetime) -> None:
         self.wos[wo_id]["dispatched_ts"] = ts
 
+    def update_plan(self, rows) -> None:
+        for wid, m, a, b in rows:
+            w = self.wos[wid]
+            if w["dispatched_ts"] is None:
+                w["machine_id"] = m
+                w["plan"] = replace(w["plan"], machine_id=m, planned_start=a, planned_end=b)
+
+    def insert_schedule_run(self, run: dict) -> None:
+        self.runs.append(run)
+
     # ---- 납기 예측 재료 ----
     def machines_now(self) -> list[dict]:
         return [{"machine_id": m, "ts": ts, "state": st, "cause": cause, "product": self.machine_product.get(m)}
@@ -182,10 +195,15 @@ class MemRepo:
             w = self.wos[wid]
             p = self.wo_prog.get(wid, {"produced": 0, "started": False})
             prev = self.wo_prog.get(f"{w['lot_id']}-{w['seq'] - 1}") if w["seq"] > 1 else None
-            out.append({"wo_id": wid, "lot_id": w["lot_id"], "seq": w["seq"], "machine_id": w["machine_id"],
-                        "product": w["product"], "qty": w["qty"], "issued_ts": self.lots[w["lot_id"]]["issued_ts"],
+            lt = self.lots[w["lot_id"]]
+            disp = w["dispatched_ts"]
+            key = ((0, disp) if disp is not None else (1, w["plan"].planned_start)) + (w["created_ts"], w["lot_id"], w["seq"])
+            out.append({"wo_id": wid, "lot_id": w["lot_id"], "seq": w["seq"], "process": w["plan"].process,
+                        "machine_id": w["machine_id"], "product": w["product"], "qty": w["qty"],
+                        "issued_ts": lt["issued_ts"], "due_ts": self.orders[lt["order_id"]]["due_ts"],
+                        "dispatched": disp is not None, "planned_start": w["plan"].planned_start,
                         "produced": p["produced"], "started": p["started"],
-                        "prev_done": prev["done_ts"] if prev else None, "_key": (w["created_ts"], w["lot_id"], w["seq"])})
+                        "prev_done": prev["done_ts"] if prev else None, "_key": key})
         out.sort(key=lambda r: r.pop("_key"))
         return out
 
@@ -213,4 +231,7 @@ class MemRepo:
             "work_order": [(w["wo_id"], w["lot_id"], w["seq"], w["plan"].process, w["machine_id"], w["product"],
                             w["qty"], w["plan"].planned_start, w["plan"].planned_end, w["created_ts"],
                             w["dispatched_ts"]) for w in self.wos.values()],
+            "schedule_run": [(i, r["ts"], r["trigger"], r["method"], r["status"], r["n_ops"], r["tardy_min"],
+                              r["setup_min"], r["objective"], json.dumps(r["items"], ensure_ascii=False))
+                             for i, r in enumerate(self.runs, 1)],
         }

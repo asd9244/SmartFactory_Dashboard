@@ -8,7 +8,11 @@
 4. 자재 내주기·계획: 자재 대기 LOT을 먼저 만든 순서대로, 재고가 있으면 자재를 내주고 작업지시를 만든다.
    설비가 언제 비는지는 납기 예측으로 구한다. 고장 난 설비는 수리가 끝날 예상 시각부터 빈다(결정 0016).
 5. 발주: 재고 위치(재고 + 입고 예정 - 자재 대기 수량)가 재주문점 아래면 발주한다.
-6. 하달: 아직 보내지 못한 작업지시를 설비로 보낸다.
+6. 재스케줄(5일차): 새 LOT, 고장, 계획 보전(예지보전 경고), 사용자 요청이 있었으면 아직 보내지 않은
+   작업지시의 순서와 설비를 다시 정한다(scheduler.py).
+7. 하달: 설정 scheduling.method가 fifo면 만든 작업지시를 바로 다 보낸다(4일차까지의 방식).
+   edd·cpsat이면 MES가 쥐고 있다가 설비마다 "보냈지만 아직 시작 안 한 작업"이 dispatch_ahead개보다 적을 때
+   계획 순서대로 다음 하나를 보낸다. 앞 공정이 아직 안 보내졌으면 기다린다. 한 번 보낸 작업은 다시 계획하지 않는다.
 """
 from __future__ import annotations
 
@@ -21,7 +25,8 @@ from simulator.config import FactoryConfig
 
 from . import erp
 from .mes import LotPlan, MachineLoad, Order, Planner
-from .predict import Forecast, MachineNow, OpenWo, Wait, forecast
+from .predict import BREAKDOWN, MAINT, Forecast, MachineNow, OpenWo, Wait, forecast
+from .scheduler import Op, solve
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +49,13 @@ class MesService:
         self._next_day = 0        # 아직 주문을 내지 않은 첫 날(재시작하면 0부터 다시 확인)
         self._stock_ready = False
         self._lock = threading.Lock()   # MES 주기와 화면의 주문 추가가 겹치지 않게
+        self.sched = cfg.raw.get("scheduling") or {}
+        self.method = self.sched.get("method", "fifo")
+        self.hold = self.method != "fifo"
+        self.ahead = int(self.sched.get("dispatch_ahead", 1))
+        self._triggers: list[str] = []
+        self._down: set[str] | None = None   # 고장·보전 중인 설비(새로 멈춘 설비를 찾는 데 쓴다)
+        self.last_result = None
 
     # ---- 시각 ----
     def _min(self, ts: datetime) -> float:
@@ -127,17 +139,7 @@ class MesService:
 
     # ---- 4. 자재 내주기·계획 ----
     def forecast_now(self, now: datetime) -> Forecast:
-        machines = [MachineNow(r["machine_id"], r["state"], self._min(r["ts"]), r["cause"], r["product"])
-                    for r in self.repo.machines_now()]
-        known = {m.id for m in machines}
-        machines += [MachineNow(m.id, None, self._min(now)) for m in self.cfg.machines if m.id not in known]
-        wos = []
-        for r in self.repo.open_wos():
-            ready = r["prev_done"] if r["seq"] > 1 else r["issued_ts"]
-            wos.append(OpenWo(r["wo_id"], r["lot_id"], r["seq"], r["machine_id"], r["product"], r["qty"],
-                              r["produced"], r["started"], self._min(ready) if ready else None))
-        return forecast(self._min(now), machines, wos, self.planner.cal, self.cfg.std_time, self.process_of,
-                        self.planner.setup_est, self.repair_est)
+        return self._forecast(now, self.repo.open_wos())
 
     def _loads(self, fc: Forecast) -> dict[str, MachineLoad]:
         return {m: MachineLoad(fc.machine_free[m], fc.machine_product.get(m)) for m in fc.machine_free}
@@ -162,6 +164,8 @@ class MesService:
             st["stock"] -= lot.qty
             st["issued"] += lot.qty
             issued += 1
+        if issued and self.hold:
+            self._triggers.append("new_lot")
         return issued
 
     def _material_lot(self, material: str, issued_before: int) -> str:
@@ -191,8 +195,77 @@ class MesService:
         return made
 
     # ---- 6. 하달 ----
+    # ---- 6. 재스케줄 ----
+    def request_reschedule(self, reason: str = "user") -> None:
+        with self._lock:
+            self._triggers.append(reason)
+
+    def _watch_machines(self) -> None:
+        """새로 고장 나거나 계획 보전에 들어간 설비가 있으면 재스케줄한다."""
+        down = {r["machine_id"]: r["state"] for r in self.repo.machines_now() if r["state"] in (BREAKDOWN, MAINT)}
+        if self._down is not None:
+            for m, st in sorted(down.items()):
+                if m not in self._down:
+                    self._triggers.append(f"{'breakdown' if st == BREAKDOWN else 'maintenance'}:{m}")
+        self._down = set(down)
+
+    def reschedule(self, now: datetime, trigger: str) -> int:
+        """아직 보내지 않은 작업지시를 다시 계획한다. 다시 계획한 작업지시 수를 돌려준다."""
+        rows = self.repo.open_wos()
+        movable = [r for r in rows if not r["dispatched"]]
+        if not movable:
+            return 0
+        frozen = [r for r in rows if r["dispatched"]]
+        fc = self._forecast(now, frozen)
+        now_min = self._min(now)
+        held = {r["wo_id"] for r in movable}
+        last_seq = len(self.cfg.processes)
+        ops = []
+        for r in movable:
+            pred = f"{r['lot_id']}-{r['seq'] - 1}"
+            if r["seq"] == 1:
+                ready = max(now_min, self._min(r["issued_ts"]))
+            elif r["prev_done"] is not None:
+                ready = max(now_min, self._min(r["prev_done"]))
+            elif pred in held:
+                ready = None
+            else:
+                ready = fc.wo[pred].end if pred in fc.wo else now_min
+            ops.append(Op(r["wo_id"], r["lot_id"], r["seq"], r["product"],
+                          tuple(self.planner.by_process[r["process"]]),
+                          r["qty"] * self.cfg.std_time(r["product"], r["process"]),
+                          self._min(r["due_ts"]), ready, r["seq"] == last_seq))
+        res = solve(self.method, ops, now_min, self.planner.cal, fc.machine_free, fc.machine_product,
+                    self.planner.setup_est, self.sched)
+        self.repo.update_plan([(wid, sl.machine, self._ts(sl.start), self._ts(sl.end)) for wid, sl in res.slots.items()])
+        lot_of = {r["wo_id"]: r for r in movable}
+        items = [[wid, sl.machine, lot_of[wid]["lot_id"], lot_of[wid]["product"], self._ts(sl.start).isoformat(),
+                  self._ts(sl.end).isoformat(), sl.setup] for wid, sl in sorted(res.slots.items(), key=lambda x: x[1].start)]
+        self.repo.insert_schedule_run({"ts": now, "trigger": trigger, "method": self.method, "status": res.status,
+                                       "n_ops": len(ops), "tardy_min": round(res.tardy_min, 1),
+                                       "setup_min": round(res.setup_min, 1), "objective": round(res.objective, 2),
+                                       "items": items})
+        self.last_result = res
+        return len(ops)
+
+    def _forecast(self, now: datetime, rows: list[dict]) -> Forecast:
+        machines = [MachineNow(r["machine_id"], r["state"], self._min(r["ts"]), r["cause"], r["product"])
+                    for r in self.repo.machines_now()]
+        known = {m.id for m in machines}
+        machines += [MachineNow(m.id, None, self._min(now)) for m in self.cfg.machines if m.id not in known]
+        wos = []
+        for r in rows:
+            ready = r["prev_done"] if r["seq"] > 1 else r["issued_ts"]
+            wos.append(OpenWo(r["wo_id"], r["lot_id"], r["seq"], r["machine_id"], r["product"], r["qty"],
+                              r["produced"], r["started"], self._min(ready) if ready else None))
+        return forecast(self._min(now), machines, wos, self.planner.cal, self.cfg.std_time, self.process_of,
+                        self.planner.setup_est, self.repair_est)
+
+    # ---- 7. 하달 ----
     def dispatch(self, now: datetime) -> int:
         """아직 하달 못 한 작업지시를 설비로 보낸다. 보내지 못하면 다음 번에 다시 시도한다."""
+        if self.hold:
+            return self._dispatch_next(now)
         sent = 0
         for wo, material_lot in self.repo.undispatched():
             try:
@@ -204,6 +277,41 @@ class MesService:
             sent += 1
         return sent
 
+    def _dispatch_next(self, now: datetime) -> int:
+        undisp = self.repo.undispatched()
+        if not undisp:
+            return 0
+        rows = {r["wo_id"]: r for r in self.repo.open_wos()}
+        queued: dict[str, int] = {}
+        for r in rows.values():
+            if r["dispatched"] and not r["started"]:
+                queued[r["machine_id"]] = queued.get(r["machine_id"], 0) + 1
+        by_m: dict[str, list] = {}
+        for wo, ml in undisp:
+            by_m.setdefault(wo.machine_id, []).append((wo, ml))
+        sent = 0
+        order = {p: i for i, p in enumerate(self.cfg.processes)}   # 앞 공정 설비부터(같은 주기에 앞 공정을 보내면 뒤도 보낼 수 있게)
+        for m, lst in sorted(by_m.items(), key=lambda kv: (order.get(self.process_of.get(kv[0]), 99), kv[0])):
+            lst.sort(key=lambda x: (x[0].planned_start, x[0].lot_id, x[0].seq))
+            for wo, ml in lst:
+                if queued.get(m, 0) >= self.ahead:
+                    break
+                pred = rows.get(f"{wo.lot_id}-{wo.seq - 1}")
+                if wo.seq > 1 and pred is not None and not pred["dispatched"]:
+                    break            # 계획 순서를 지킨다: 앞 공정이 아직 안 보내졌으면 이 설비는 기다린다
+                try:
+                    self.commander.send_work_order(m, wo.payload(ml))
+                except (ConnectionError, RuntimeError, ValueError) as e:
+                    log.warning("작업지시 하달 실패(%s), 다음에 다시 시도: %s", wo.wo_id, e)
+                    return sent
+                self.repo.mark_dispatched(wo.wo_id, now)
+                queued[m] = queued.get(m, 0) + 1
+                pred_row = rows.get(wo.wo_id)
+                if pred_row is not None:
+                    pred_row["dispatched"] = True
+                sent += 1
+        return sent
+
     def tick(self, now: datetime) -> None:
         with self._lock:
             self.ensure_initial_stock()
@@ -212,6 +320,12 @@ class MesService:
             self.ship_and_make_up(now)
             self.issue_and_plan(now)
             self.reorder(now)
+            if self.hold:
+                self._watch_machines()
+                if self._triggers:
+                    trig = ",".join(dict.fromkeys(self._triggers))
+                    self._triggers = []
+                    self.reschedule(now, trig)
             self.dispatch(now)
 
     # ---- 화면용: 주문별 납기 예측 ----
