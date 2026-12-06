@@ -4,12 +4,12 @@ import { CAUSE, pct, stateInfo } from "./labels";
 import { formatShort } from "./time";
 import { usePoll } from "./usePoll";
 
-const WINDOWS = [{ hours: 24, label: "최근 24시간" }, { hours: 168, label: "최근 7일" }];
+const WINDOWS = [{ hours: 168, label: "최근 7일" }, { hours: 24, label: "최근 24시간" }];
 const POLL_MS = 3000;
 
 // 메인: 계획 대비 달성률, 불량률, 납기 준수율, 지연 예상 주문, 설비 상태 지도와 병목, 설비별 OEE
 export function MainPage({ live }: { live?: MachineStatus[] }) {
-  const [hours, setHours] = useState(24);
+  const [hours, setHours] = useState(168);   // 기본 7일(결정 0018): 24시간은 LOT 단위라 달성률이 크게 흔들린다
   const summary = usePoll(() => api.summary(hours), POLL_MS, [hours]);
   const oee = usePoll(() => api.oee(hours), POLL_MS, [hours]);
   const s = summary.data;
