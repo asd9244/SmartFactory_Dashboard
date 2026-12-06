@@ -13,8 +13,10 @@ class RealtimeRunner:
     """공장 시간 1분씩 진행하고, 배속(현실 1초 = 공장 speed분)에 맞춰 쉰다."""
 
     def __init__(self, factory: Factory, speed: float, options: list[float],
-                 on_tick: Callable[[float, float], None] | None = None) -> None:
+                 on_tick: Callable[[float, float], None] | None = None,
+                 on_submit: Callable[[float, WorkOrder], None] | None = None) -> None:
         self.factory = factory
+        self.on_submit = on_submit
         self.options = sorted(float(o) for o in options)
         self.on_tick = on_tick
         self._lock = threading.Lock()
@@ -29,9 +31,12 @@ class RealtimeRunner:
     def _drain(self) -> None:
         while True:
             try:
-                self.factory.submit(self._inbox.get_nowait())
+                wo = self._inbox.get_nowait()
             except queue.Empty:
                 return
+            self.factory.submit(wo)
+            if self.on_submit:
+                self.on_submit(self.factory.now, wo)
 
     def _check(self, s: float) -> float:
         s = float(s)
@@ -51,6 +56,13 @@ class RealtimeRunner:
             self._rebase = True  # 기준점을 다시 잡아 배속 변경이 시각을 튀게 하지 않도록
         return self._speed
 
+    def step(self, speed: float | None = None) -> None:
+        """공장 시간 1분: 받은 작업지시를 넣고, 1분 진행하고, on_tick을 부른다. 쉬지 않는다."""
+        self._drain()
+        self.factory.run_until(self.factory.now + 1)
+        if self.on_tick:
+            self.on_tick(self.factory.now, self._speed if speed is None else speed)
+
     def run(self, stop: threading.Event, max_ticks: int | None = None) -> int:
         ticks = 0
         ref_real = ref_sim = 0.0
@@ -59,11 +71,8 @@ class RealtimeRunner:
                 if self._rebase:
                     ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
                 speed = self._speed
-            self._drain()
-            self.factory.run_until(self.factory.now + 1)
+            self.step(speed)
             ticks += 1
-            if self.on_tick:
-                self.on_tick(self.factory.now, speed)
             wait = ref_real + (self.factory.now - ref_sim) / speed - time.monotonic()
             if wait > 0:
                 stop.wait(wait)

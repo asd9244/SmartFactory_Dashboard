@@ -46,9 +46,15 @@ def parse_workorder(payload: bytes) -> WorkOrder:
                      material_lot=str(d.get("material_lot", "")))
 
 
-def connect(host: str, port: int, client_id: str, retries: int = 60) -> mqtt.Client:
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+def make_client(client_id: str, clean_session: bool = True) -> mqtt.Client:
+    """clean_session=False면 꺼져 있는 동안 온 QoS1 메시지를 브로커가 모아 뒀다가 다시 붙을 때 준다.
+    그때는 수신 함수를 먼저 달고 나서 start로 붙어야 모아 둔 메시지를 놓치지 않는다."""
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=clean_session)
     client.max_queued_messages_set(0)  # 0 = 제한 없음
+    return client
+
+
+def start(client: mqtt.Client, host: str, port: int, retries: int = 60) -> mqtt.Client:
     for i in range(retries):
         try:
             client.connect(host, port, keepalive=30)
@@ -62,14 +68,21 @@ def connect(host: str, port: int, client_id: str, retries: int = 60) -> mqtt.Cli
     return client
 
 
+def connect(host: str, port: int, client_id: str, retries: int = 60) -> mqtt.Client:
+    return start(make_client(client_id), host, port, retries)
+
+
 class MqttSink:
     def __init__(self, client: mqtt.Client, cfg: FactoryConfig) -> None:
         self.client, self.cfg = client, cfg
         self.published = 0
         self.sensor_published = 0
-        # 이벤트 고유 번호: 실행마다 다른 접두어 + 순번. 수집기가 QoS1 중복 전달을 걸러 내는 데 쓴다
+        # 이벤트 고유 번호: 실행 ID + 순번. 수집기가 QoS1 중복 전달을 걸러 내는 데 쓴다.
+        # 이어 돌리기를 하면 저널의 실행 ID를 쓰고, 순번도 다시 돌리며 똑같이 센다
         self.run_id = uuid.uuid4().hex[:8]
         self._event_seq = 0
+        # 이 공장 시각보다 앞선 것은 발행하지 않는다(이어 돌리기 중, 이미 발행한 구간)
+        self.mute_before = 0.0
 
     def _ts(self, t: float) -> str:
         return self.cfg.factory_time(t).isoformat()
@@ -79,16 +92,22 @@ class MqttSink:
         self.published += 1
 
     def sensor(self, r: SensorReading) -> None:
+        if r.t < self.mute_before:
+            return
         self.sensor_published += 1
         self._pub(machine_topic(self.cfg, r.machine, r.metric), {"ts": self._ts(r.t), "value": r.value}, QOS_SENSOR)
 
     def event(self, e: MachineEvent) -> None:
         self._event_seq += 1
+        if e.t < self.mute_before:
+            return
         self._pub(machine_topic(self.cfg, e.machine, "event"),
                   {"ts": self._ts(e.t), "event_id": f"{self.run_id}-{self._event_seq}", "type": e.type, **e.data},
                   QOS_EVENT)
 
     def truth(self, t: Truth) -> None:
+        if t.t < self.mute_before:
+            return
         self._pub(truth_topic(self.cfg), {"ts": self._ts(t.t), "kind": t.kind, **t.data}, QOS_EVENT)
 
     def clock(self, t: float, speed: float) -> None:

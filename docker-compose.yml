@@ -67,6 +67,11 @@ services:
     environment:
       <<: *pyenv
       SIM_SPEED: ${SIM_SPEED:-}
+      # 이어 돌리기 기록. 다시 켜면 여기를 읽어 꺼지기 전 상태로 돌아간다. 처음부터 하려면 docker compose down -v
+      SIM_STATE_DIR: /state
+    volumes:  # 공통 설정의 volumes를 덮어쓰므로 설정 폴더도 다시 적는다
+      - ./Dashboard/config:/config:ro
+      - simstate:/state
     depends_on:
       broker: {condition: service_healthy}
       collector: {condition: service_healthy}
@@ -95,3 +100,4 @@ services:
 
 volumes:
   dbdata:
+  simstate:
