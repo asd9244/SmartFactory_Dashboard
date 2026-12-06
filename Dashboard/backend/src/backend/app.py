@@ -21,6 +21,7 @@ from .mes_api import machine_status_list
 from .mes_api import router as mes_router
 from .pdm_api import router as pdm_router
 from .schedule_api import router as schedule_router
+from .flow_api import router as flow_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
@@ -116,6 +117,7 @@ app.include_router(mes_router)
 app.include_router(erp_router)
 app.include_router(pdm_router)
 app.include_router(schedule_router)
+app.include_router(flow_router)
 
 
 def repo(request: Request):

@@ -228,6 +228,51 @@ LEFT JOIN LATERAL (
 WHERE w.planned_end >= %s OR w.created_ts >= %s - interval '7 days'
 ORDER BY w.machine_id, w.planned_start""", (since, since))
 
+    # ---- 생산 흐름 화면 ----
+    @staticmethod
+    def _flow_where(since: datetime | None, order_id: str | None) -> tuple[str, tuple]:
+        """주문 ID를 주면 그 주문만, 아니면 출하 전 주문과 since 뒤에 들어오거나 출하한 주문."""
+        if order_id is not None:
+            return "o.order_id = %s", (order_id,)
+        return "(o.shipped_ts IS NULL OR o.shipped_ts >= %s OR o.created_ts >= %s)", (since, since)
+
+    def flow_orders(self, since: datetime | None, order_id: str | None = None) -> list[dict]:
+        w, a = self._flow_where(since, order_id)
+        return self._all(f"SELECT o.* FROM customer_order o WHERE {w} ORDER BY o.created_ts, o.order_id", a)
+
+    def flow_lots(self, since: datetime | None, order_id: str | None = None) -> list[dict]:
+        w, a = self._flow_where(since, order_id)
+        return self._all(f"SELECT l.* FROM product_lot l JOIN customer_order o USING (order_id) WHERE {w} "
+                         "ORDER BY l.created_ts, l.lot_id", a)
+
+    def flow_wos(self, since: datetime | None, order_id: str | None = None) -> list[dict]:
+        """flow_lots의 작업지시: 계획, 실제 시작·끝, 합격·불량 수."""
+        return self._all("""
+SELECT w.wo_id, w.lot_id, w.seq, w.process, w.machine_id, w.product, w.qty, w.planned_start, w.planned_end,
+       w.dispatched_ts, ev.started_ts, ev.done_ts, ev.produced, ev.good, ev.bad
+FROM work_order w JOIN product_lot l USING (lot_id) JOIN customer_order o ON o.order_id = l.order_id
+LEFT JOIN LATERAL (
+  SELECT min(e.ts) FILTER (WHERE e.event_type = 'wo_start') AS started_ts,
+         min(e.ts) FILTER (WHERE e.event_type = 'wo_done') AS done_ts,
+         count(*) FILTER (WHERE e.event_type = 'part_done') AS produced,
+         count(*) FILTER (WHERE e.event_type = 'part_done' AND (e.data->>'pass')::boolean) AS good,
+         count(*) FILTER (WHERE e.event_type = 'part_done' AND (e.data->>'pass')::boolean IS FALSE) AS bad
+  FROM machine_event e WHERE e.wo_id = w.wo_id) ev ON true
+WHERE """ + self._flow_where(since, order_id)[0] + " ORDER BY w.lot_id, w.seq", self._flow_where(since, order_id)[1])
+
+    def setup_minutes(self, wo_ids: list[str]) -> dict[str, float]:
+        """작업지시마다 셋업에 든 분(셋업 상태가 시작된 뒤 다음 상태로 바뀔 때까지). 셋업이 없으면 빠진다."""
+        if not wo_ids:
+            return {}
+        rows = self._all("""
+SELECT s.wo_id, extract(epoch FROM (nx.ts - s.ts)) / 60 AS minutes
+FROM (SELECT DISTINCT ON (data->>'wo_id') data->>'wo_id' AS wo_id, machine_id, ts FROM machine_event
+      WHERE event_type = 'state' AND data->>'state' = 'SETUP' AND data->>'wo_id' = ANY(%s)
+      ORDER BY data->>'wo_id', ts) s
+JOIN LATERAL (SELECT e.ts FROM machine_event e WHERE e.machine_id = s.machine_id AND e.event_type = 'state'
+              AND e.ts > s.ts AND e.data->>'state' <> 'SETUP' ORDER BY e.ts LIMIT 1) nx ON true""", (wo_ids,))
+        return {r["wo_id"]: float(r["minutes"]) for r in rows}
+
     # ---- MES 읽기 ----
     def work_orders(self, limit: int, machine_id: str | None = None, lot_id: str | None = None) -> list[dict]:
         where, args = [], []

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type MachineInfo, type SimSettings } from "./api";
 import { ControlPage } from "./ControlPage";
 import { EquipmentPage } from "./EquipmentPage";
+import { FlowPage } from "./FlowPage";
 import { MainPage } from "./MainPage";
 import { OrdersPage } from "./OrdersPage";
 import { SchedulePage } from "./SchedulePage";
@@ -9,63 +10,85 @@ import { SensorPage } from "./SensorPage";
 import { SpeedControl } from "./SpeedControl";
 import { StatusPage } from "./StatusPage";
 import { WorkPage } from "./WorkPage";
-import { formatFactoryTime } from "./time";
+import { href } from "./route";
+import { formatMD } from "./time";
 import { useLive } from "./useLive";
 
+// 화면 탭. lede는 제목 아래 한 줄 설명(생산 흐름은 화면이 직접 제목을 그린다)
 const PAGES = [
-  { key: "main", label: "메인" },
-  { key: "status", label: "설비 현황" },
-  { key: "equipment", label: "설비 상세" },
-  { key: "work", label: "작업지시·실적" },
-  { key: "orders", label: "주문·자재·원가" },
-  { key: "schedule", label: "스케줄" },
-  { key: "sensor", label: "센서" },
-  { key: "control", label: "제어" },
+  { key: "main", label: "메인", lede: "계획 대비 실적, 품질, 납기와 설비 상태를 한눈에" },
+  { key: "flow", label: "생산 흐름", lede: "" },
+  { key: "status", label: "설비 현황", lede: "설비마다 시간을 어디에 썼는지, 지금 무엇을 하는지" },
+  { key: "equipment", label: "설비 상세", lede: "센서 추세, 고장 조짐(이상 점수·남은 수명)과 보전" },
+  { key: "work", label: "작업지시·실적", lede: "작업지시의 계획과 실제, 제품 LOT의 이력" },
+  { key: "orders", label: "주문·자재·원가", lede: "주문과 납기 예측, 자재·완제품 재고, 제품별 원가" },
+  { key: "schedule", label: "스케줄", lede: "설비마다 작업 순서와 시각. 고장·새 LOT이 생기면 다시 계획합니다" },
+  { key: "sensor", label: "센서", lede: "설비 센서 값의 흐름" },
+  { key: "control", label: "제어", lede: "주문 넣기, 고장 넣기, 계획 보전" },
 ] as const;
 type PageKey = (typeof PAGES)[number]["key"];
 
-// 머리말(공장 시각, 배속)과 화면 탭. 각 화면은 따로 파일에 있다.
+// 주소의 # 뒤가 화면 경로: #/flow/order/O1202-03 → ["flow", "order", "O1202-03"]
+function readHash(): string[] {
+  const parts = window.location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  return PAGES.some((p) => p.key === parts[0]) ? parts : ["main"];
+}
+
 export default function App() {
-  const [page, setPage] = useState<PageKey>("main");
+  const [path, setPath] = useState<string[]>(readHash);
   const [machines, setMachines] = useState<MachineInfo[]>([]);
   const [sim, setSim] = useState<SimSettings>();
   const [error, setError] = useState<string>();
   const live = useLive();   // 공장 시각과 설비 상태: WebSocket(끊기면 폴링)
   const clock = live.data?.clock;
+  const page = path[0] as PageKey;
+  const info = PAGES.find((p) => p.key === page)!;
 
   useEffect(() => {
     api.machines().then(setMachines).catch((e) => setError(String(e)));
     api.sim().then(setSim).catch((e) => setError(String(e)));
+    const onHash = () => { setPath(readHash()); window.scrollTo(0, 0); };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   return (
     <div className="viz-root">
-      <header>
-        <h1>스마트팩토리 대시보드</h1>
-        <div className="clock" aria-live="polite">
-          <span className="label">공장 시각</span>
-          <strong>{clock ? formatFactoryTime(clock.factory_ts) : "—"}</strong>
-          <SpeedControl options={sim?.speed_options ?? []} current={clock?.speed} />
-          <span className="muted small" title="실시간 연결 방식">{live.connected ? "실시간" : "재연결 중(폴링)"}</span>
+      <div className="topbar">
+        <div className="in">
+          <span className="brand">Smart Factory</span>
+          <nav className="pages" aria-label="화면">
+            {PAGES.map((p) => (
+              <a key={p.key} href={href(p.key)} className={page === p.key ? "active" : ""}
+                 aria-current={page === p.key ? "page" : undefined}>{p.label}</a>
+            ))}
+          </nav>
+          <div className="clock" aria-live="polite">
+            <span title="공장 시각"><strong>{clock ? formatMD(clock.factory_ts) : "—"}</strong></span>
+            <SpeedControl options={sim?.speed_options ?? []} current={clock?.speed} />
+            <span className={`live${live.connected ? " on" : ""}`} title="실시간 연결 방식">
+              <i aria-hidden />{live.connected ? "실시간" : "재연결 중"}
+            </span>
+          </div>
         </div>
-      </header>
-      <nav className="pages" role="tablist" aria-label="화면">
-        {PAGES.map((p) => (
-          <button key={p.key} role="tab" aria-selected={page === p.key}
-                  className={page === p.key ? "active" : ""} onClick={() => setPage(p.key)}>
-            {p.label}
-          </button>
-        ))}
-      </nav>
-      {error && <p className="error">연결 문제: {error}</p>}
-      {page === "main" && <MainPage live={live.data?.machines} />}
-      {page === "status" && <StatusPage />}
-      {page === "equipment" && machines.length > 0 && <EquipmentPage machines={machines} live={live.data?.machines} />}
-      {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} />}
-      {page === "orders" && <OrdersPage />}
-      {page === "schedule" && <SchedulePage />}
-      {page === "sensor" && machines.length > 0 && <SensorPage machines={machines} sim={sim} />}
-      {page === "control" && machines.length > 0 && <ControlPage machines={machines} />}
+      </div>
+      <main>
+        {page !== "flow" && <>
+          <h1>{info.label}</h1>
+          <div className="lede">{info.lede}</div>
+          <div style={{ height: 28 }} />
+        </>}
+        {error && <p className="error">연결 문제: {error}</p>}
+        {page === "main" && <MainPage live={live.data?.machines} />}
+        {page === "flow" && <FlowPage path={path.slice(1)} />}
+        {page === "status" && <StatusPage />}
+        {page === "equipment" && machines.length > 0 && <EquipmentPage machines={machines} live={live.data?.machines} />}
+        {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} />}
+        {page === "orders" && <OrdersPage />}
+        {page === "schedule" && <SchedulePage />}
+        {page === "sensor" && machines.length > 0 && <SensorPage machines={machines} sim={sim} />}
+        {page === "control" && machines.length > 0 && <ControlPage machines={machines} />}
+      </main>
     </div>
   );
 }

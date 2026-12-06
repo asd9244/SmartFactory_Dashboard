@@ -45,7 +45,7 @@ export function StatusPage() {
                   <td>
                     <span className={`state${m.state === "BREAKDOWN" ? " alert" : ""}`}>
                       <i style={{ background: st.color }} aria-hidden />
-                      {m.state === "BREAKDOWN" && <span aria-hidden>⚠</span>}{st.label}
+                      {st.label}
                       {m.cause && m.state === "BREAKDOWN" ? ` (${CAUSE[m.cause] ?? m.cause})` : ""}
                     </span>
                     {m.since && <span className="muted small"> {formatShort(m.since)}부터</span>}

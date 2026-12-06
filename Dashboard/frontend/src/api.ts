@@ -98,6 +98,55 @@ export type Gantt = {
   bars: GanttBar[]; downs: GanttDown[]; runs: ScheduleRun[];
 };
 
+// 생산 흐름(5-2)
+export type FlowReason = { kind: "breakdown" | "maintenance" | "queue" | "material"; where: string; until?: string | null; ahead?: number };
+export type FlowLot = {
+  lot_id: string; order_id: string; product: string; qty: number; lot_kind: string; stage: string; running: boolean;
+  since: string | null; wait_hours: number; blocked: boolean; risk: boolean; due: string;
+  machine: string | null; planned_start: string | null; reason?: FlowReason;
+};
+export type FlowDown = { machine: string; state: string; cause: string | null; since: string | null; until: string | null };
+export type FlowStage = {
+  key: string; label: string; count: number; unit: string; run: number; wait: number; process?: boolean;
+  incoming?: number; below?: string[]; open?: number; next_receipt?: string | null; blocked?: number;
+  down?: FlowDown[]; bottleneck?: boolean; late?: number;
+};
+export type FlowAttention =
+  | ({ kind: "blocked" } & FlowLot)
+  | { kind: "risk"; order_id: string; product: string; qty: number; due: string; end: string; late_hours: number;
+      wait: Wait | null };
+export type FlowOverview = {
+  now: string; blocked_wait_hours: number; stats_days: number;
+  summary: { orders: number; lots: number; qty: number; avg_lead_hours: number | null; wait_pct: number | null;
+             risk: number; blocked: number };
+  stages: FlowStage[]; attention: FlowAttention[];
+  materials: { name: string; products: string[]; stock: number; reorder_point: number; order_qty: number;
+               incoming: { due: string; qty: number }[] }[];
+  purchases: { po_id: string; material: string; qty: number; ordered: string; due: string; received: string | null }[];
+};
+export type FlowStageDetail = {
+  now: string; process: string; seq: number; bottleneck: boolean; blocked_wait_hours: number; stats_days: number;
+  machines: { machine: string; state: string | null; since: string | null; cause: string | null; down: FlowDown | null }[];
+  stats: { avg_wait_hours: number | null; avg_run_hours: number | null; n: number; others_avg_wait_hours: number | null };
+  waiting: FlowLot[];
+  running: (FlowLot & { start: string; produced: number; forecast_end: string | null })[];
+  done_today: { lot_id: string; order_id: string; product: string; qty: number; machine: string; start: string | null;
+                done: string; hours: number | null; setup_min: number | null; good: number; bad: number }[];
+};
+export type FlowStep = {
+  seq: number; process: string; machine: string; qty: number; planned_start: string; planned_end: string;
+  ready: string | null; start: string | null; done: string | null; produced: number; good: number; bad: number;
+  forecast_start: string | null; forecast_end: string | null; blocked: boolean;
+};
+export type FlowOrderDetail = {
+  now: string; blocked_wait_hours: number; processes: string[];
+  order: { order_id: string; customer: string; product: string; qty: number; due: string; created: string;
+           source: string; allocated: number; shipped: string | null };
+  forecast_end: string | null; risk: boolean; late_hours: number | null; wait: Wait | null;
+  lots: (FlowLot & { material: string; material_lot: string | null; issued: string | null; created: string;
+                     steps: FlowStep[] })[];
+};
+
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${res.status} ${path}`);
@@ -147,6 +196,9 @@ export const api = {
     get<Reliability>(`/api/machines/${encodeURIComponent(machine)}/reliability?days=${days}`),
   schedule: (hoursBack = 24) => get<Gantt>(`/api/schedule?hours_back=${hoursBack}`),
   reschedule: () => post<{ queued: boolean }>("/api/schedule/run", {}),
+  flow: () => get<FlowOverview>("/api/flow"),
+  flowStage: (process: string) => get<FlowStageDetail>(`/api/flow/stage/${encodeURIComponent(process)}`),
+  flowOrder: (orderId: string) => get<FlowOrderDetail>(`/api/flow/orders/${encodeURIComponent(orderId)}`),
   maintain: (machine: string, kind: string) =>
     post<{ cmd_id: string }>(`/api/machines/${encodeURIComponent(machine)}/maintenance`, { kind }),
   sensors: (machine: string, metric: string, since?: string, limit = 500) => {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type MachineLive, type MachineStatus, type Order } from "./api";
 import { CAUSE, pct, stateInfo } from "./labels";
+import { href } from "./route";
 import { formatShort } from "./time";
 import { usePoll } from "./usePoll";
 
@@ -84,8 +85,8 @@ export function MainPage({ live }: { live?: MachineStatus[] }) {
 function Tile({ label, value, detail, alert }: { label: string; value: string; detail?: string; alert?: boolean }) {
   return (
     <div className="tile">
-      <span className="label">{label}</span>
-      <div className={`value${alert ? " alert" : ""}`}>{alert && <span aria-hidden>▲ </span>}{value}</div>
+      <span className="label">{alert && <span className="dot stop" />}{label}</span>
+      <div className={`value${alert ? " alert" : ""}`}>{value}</div>
       {detail && <div className="detail">{detail}</div>}
     </div>
   );
@@ -95,7 +96,7 @@ function FlowMap({ machines, live, bottleneck }: { machines: MachineLive[]; live
   const liveById = new Map((live ?? []).map((m) => [m.id, m]));
   const processes = [...new Set(machines.map((m) => m.process))];
   return (
-    <div className="flow">
+    <div className="mflow">
       {processes.map((p) => (
         <div className="col" key={p}>
           <h3>{p}</h3>
@@ -109,11 +110,11 @@ function FlowMap({ machines, live, bottleneck }: { machines: MachineLive[]; live
               <div key={m.id} className={`mbox${down ? " down" : ""}${m.id === bottleneck ? " neck" : ""}`}>
                 <div className="top">
                   <strong>{m.id}</strong>
-                  {m.id === bottleneck && <span className="badge">병목</span>}
+                  {m.id === bottleneck && <span className="tag plain">병목</span>}
                 </div>
                 <div className={down ? "alert" : ""}>
                   <span className="state"><i style={{ background: st.color }} aria-hidden />
-                    {down && <span aria-hidden>⚠ </span>}{st.label}{down && cause ? ` (${CAUSE[cause] ?? cause})` : ""}</span>
+                    {st.label}{down && cause ? ` (${CAUSE[cause] ?? cause})` : ""}</span>
                 </div>
                 {down && m.repair_until && <div className="row"><span>수리 예상</span><span>{formatShort(m.repair_until)}까지</span></div>}
                 <div className="row"><span>남은 지시</span><span>{l?.open_work_orders ?? m.queue}건</span></div>
@@ -138,7 +139,7 @@ export function OrderTable({ orders }: { orders: Order[] }) {
         <tbody>
           {orders.map((o) => (
             <tr key={o.order_id}>
-              <td className="mono">{o.order_id}</td>
+              <td className="mono"><a href={href("flow", "order", o.order_id)}>{o.order_id}</a></td>
               <td>{o.customer}</td>
               <td>{o.product}</td>
               <td className="num">{o.qty}</td>

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import datetime
 
 import pytest
 
@@ -313,3 +313,85 @@ def test_schedule_gantt_and_reschedule_request(world):
         assert (b["status"] == "done") == (b["actual_end"] is not None)
         assert b["planned_end"] >= b["planned_start"]
     assert world["client"].post("/api/schedule/run").status_code == 202
+
+
+def _lot_stage_from_sim(sink, end_min):
+    """시뮬레이터 이벤트로 LOT마다 마지막으로 끝낸 공정 순번과 지금 가공 중인 공정 순번."""
+    done, started = defaultdict(int), {}
+    for e in sink.events:
+        if e.t > end_min or not e.data.get("lot_id"):
+            continue
+        if e.type == "wo_start":
+            started[e.data["lot_id"]] = e.data["seq"]
+        elif e.type == "wo_done":
+            done[e.data["lot_id"]] = max(done[e.data["lot_id"]], e.data["seq"])
+    return done, started
+
+
+def test_flow_overview_matches_simulator(world):
+    """5-2: 흐름 화면의 단계별 LOT 수가 시뮬레이터 이벤트로 센 값과 같고, 막힘·지연 위험 규칙을 지킨다."""
+    c = world["client"]
+    ov = c.get("/api/flow").json()
+    done, started = _lot_stage_from_sim(world["sink"], world["end_min"])
+    procs = CFG.processes
+    open_lots = world["repo"]._all(
+        "SELECT l.lot_id, l.issued_ts FROM product_lot l JOIN customer_order o USING (order_id) WHERE o.shipped_ts IS NULL")
+    want = Counter()
+    for r in open_lots:
+        n = done.get(r["lot_id"], 0)
+        if r["issued_ts"] is None:
+            want["material"] += 1
+        elif n == len(procs):
+            want["ship"] += 1
+        else:
+            proc = procs[n]
+            want[proc, "run" if started.get(r["lot_id"]) == n + 1 else "wait"] += 1
+    stages = {s["key"]: s for s in ov["stages"]}
+    assert stages["material"]["count"] == want["material"] and stages["ship"]["count"] == want["ship"]
+    for p in procs:
+        assert (stages[p]["run"], stages[p]["wait"]) == (want[p, "run"], want[p, "wait"]), p
+    assert ov["summary"]["lots"] == len(open_lots)
+    assert sum(s["count"] for s in ov["stages"] if s["unit"] == "LOT") == len(open_lots)
+    assert sum(s.get("bottleneck", False) for s in ov["stages"]) == 1
+    hours = ov["blocked_wait_hours"]
+    for a in ov["attention"]:
+        if a["kind"] == "blocked":
+            assert a["wait_hours"] > hours and not a["running"]
+        else:
+            assert a["late_hours"] > 0
+    due = {r["order_id"]: r["due_ts"] for r in world["repo"]._all("SELECT order_id, due_ts FROM customer_order")}
+    fcs = MesService(CFG, world["repo"], Collect()).order_forecasts(world["end"])
+    risky = {oid for oid, f in fcs.items() if f.end and f.end > due[oid]}
+    assert {a["order_id"] for a in ov["attention"] if a["kind"] == "risk"} == risky
+    assert ov["summary"]["avg_lead_hours"] and 0 <= ov["summary"]["wait_pct"] <= 100
+    assert {a["kind"] for a in ov["attention"]} <= {"blocked", "risk"}
+    assert ov["summary"]["blocked"] == sum(s.get("blocked", 0) for s in ov["stages"])
+
+
+def test_flow_stage_and_order_detail(world):
+    """5-2: 공정 상세는 스케줄 순서로 기다리는 LOT을 보이고, 주문 상세의 실제 시작·끝이 시뮬레이터와 같다."""
+    c = world["client"]
+    times = {}
+    for e in world["sink"].events:
+        if e.type in ("wo_start", "wo_done") and e.t <= world["end_min"]:
+            times.setdefault((e.data["wo_id"], e.type), CFG.factory_time(e.t))
+    for p in CFG.processes:
+        st = c.get(f"/api/flow/stage/{p}").json()
+        starts = [w["planned_start"] for w in st["waiting"]]
+        assert starts == sorted(starts)
+        for w in st["waiting"]:
+            assert w["blocked"] == (w["wait_hours"] > st["blocked_wait_hours"])
+        assert all(d["done"] >= d["start"] for d in st["done_today"])
+    assert c.get("/api/flow/stage/없음").status_code == 404
+    assert c.get("/api/flow/orders/없음").status_code == 404
+    oid = world["repo"]._one("SELECT order_id FROM product_lot ORDER BY created_ts DESC LIMIT 1 OFFSET 3")["order_id"]
+    od = c.get(f"/api/flow/orders/{oid}").json()
+    assert od["order"]["order_id"] == oid and od["lots"]
+    for lot in od["lots"]:
+        for s in lot["steps"]:
+            wo = f"{lot['lot_id']}-{s['seq']}"
+            for key, ev in (("start", "wo_start"), ("done", "wo_done")):
+                got = datetime.fromisoformat(s[key]) if s[key] else None
+                assert got == times.get((wo, ev)), (wo, key)
+            if s["done"] is None:
+                assert s["forecast_end"] is not None

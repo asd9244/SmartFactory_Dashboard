@@ -156,6 +156,11 @@ scheduling:
     max_deterministic_time: 2.0   # 계산량 한도(결정적 시간 단위). 실제 초가 아니라서 컴퓨터가 달라도 같은 답
     seed: 0
 
+# 생산 흐름 화면(5-2, 결정 0024)
+flow:
+  blocked_wait_hours: 6     # 막힘: 한 단계(자재 대기, 공정 앞)에서 이 시간보다 오래 기다림
+  stats_days: 7             # 주문부터 출하까지 걸린 시간, 공정별 평균 대기·가공을 내는 기간(최근 며칠)
+
 # 보전 정책(4일차, 명세 3절). 실시간 공장은 사후보전 + 화면의 "계획 보전" 버튼. 정책 비교는 scripts/day4_policy_compare.py
 maintenance_policy:
   preventive:
