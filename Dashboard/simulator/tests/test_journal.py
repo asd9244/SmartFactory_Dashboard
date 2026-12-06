@@ -2,7 +2,7 @@
 import json
 
 from simulator import config
-from simulator.core import Factory, WorkOrder
+from simulator.core import Factory, FaultCommand, WorkOrder
 from simulator.journal import Journal, config_fingerprint, replay
 from simulator.mqtt_io import MqttSink
 from simulator.runner import RealtimeRunner
@@ -29,15 +29,17 @@ def lot(lot_id, product, qty, machines):
 # 공장 시각(분) → 그때 받은 작업지시
 SCHEDULE = {
     0: lot("L1", "A", 30, ["L-01", "M-01", "G-01", "Q-01"]) + lot("L2", "C", 40, ["L-02", "M-02", "G-01", "Q-01"]),
-    700: lot("L3", "B", 50, ["L-01", "M-02", "G-01", "Q-01"]),
+    700: lot("L3", "B", 50, ["L-01", "M-02", "G-01", "Q-01"]) + [FaultCommand("f1", "M-02", "bearing")],
+    900: [FaultCommand("f2", "G-01", "breakdown")],
     DAY + 100: lot("L4", "A", 45, ["L-02", "M-01", "G-01", "Q-01"]),
 }
 STOP_AT = DAY + 100   # 이 시각 작업지시를 받은 직후, 공장에 넣기 전에 꺼진다
 END = 3 * DAY
 
 
-def make(client, journal=None):
+def make(client, journal=None, mute_before=0.0):
     sink = MqttSink(client, CFG)
+    sink.mute_before = mute_before
     factory = Factory(CFG, sink)
     runner = RealtimeRunner(factory, 10, CFG.speed_options,
                             on_tick=(lambda t, s: journal.clock(t)) if journal else None,
@@ -79,8 +81,8 @@ def test_restart_gives_same_output_as_never_stopping(tmp_path):
     r = j2.restored
     assert r.run_id == j1.restored.run_id and r.resume_t == STOP_AT
     assert [wo.wo_id for wo in r.pending] == [wo.wo_id for wo in SCHEDULE[STOP_AT]]
-    sink, factory, runner = make(second, j2)
-    sink.run_id, sink.mute_before = r.run_id, r.resume_t
+    sink, factory, runner = make(second, j2, mute_before=r.resume_t)
+    sink.run_id = r.run_id
     replay(factory, r)
     assert factory.now == STOP_AT and second.sent == []   # 복원하는 동안은 아무것도 발행하지 않는다
     for wo in r.pending:
@@ -95,6 +97,7 @@ def test_restart_gives_same_output_as_never_stopping(tmp_path):
     # 내용이 실제로 있는지(빈 결과끼리 같은 것이 아님)
     events = [json.loads(p) for t, p in ref.sent if t.endswith("/event")]
     assert sum(e["type"] == "wo_done" for e in events) >= 12
+    assert {e["cause"] for e in events if e["type"] == "breakdown"} >= {"bearing", "random"}
 
 
 def test_new_state_dir_starts_fresh(tmp_path):

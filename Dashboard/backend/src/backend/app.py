@@ -1,6 +1,7 @@
 """REST API. 화면과 분리되어 있어서 나중에 로그인·LLM 질의를 붙이기 쉽다."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -8,11 +9,15 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from simulator import config as factory_config
 
+from .erp_api import router as erp_router
+from .mes_api import machine_status_list
 from .mes_api import router as mes_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -66,19 +71,21 @@ async def lifespan(app: FastAPI):
         from .repo import PgRepo
         app.state.repo = PgRepo(os.environ["DATABASE_URL"], last_seq=len(CFG.processes))
     if not hasattr(app.state, "commander"):
-        from simulator.mqtt_io import speed_cmd_topic, workorder_cmd_topic
+        from simulator.mqtt_io import fault_cmd_topic, speed_cmd_topic, workorder_cmd_topic
 
         from .commands import MqttCommander
         app.state.commander = MqttCommander(os.environ.get("MQTT_HOST", "localhost"),
                                             int(os.environ.get("MQTT_PORT", "1883")), speed_cmd_topic(CFG),
-                                            lambda m: workorder_cmd_topic(CFG, m))
+                                            lambda m: workorder_cmd_topic(CFG, m), fault_cmd_topic(CFG))
+    from .service import MesService, start_loop
+    app.state.mes = MesService(CFG, app.state.repo, app.state.commander)
     stop = threading.Event()
     if getattr(app.state, "start_mes_loop", True):
-        # MES: 1초(현실)마다 공장 시각을 보고 임시 주문을 내고 작업지시를 하달한다
-        from .service import MesService, start_loop
-        start_loop(MesService(CFG, app.state.repo, app.state.commander), app.state.repo.clock, stop)
+        # MES·ERP: 1초(현실)마다 공장 시각을 보고 주문·입고·출하·자재·발주·하달을 처리한다
+        start_loop(app.state.mes, app.state.repo.clock, stop)
     yield
     stop.set()
+    del app.state.mes
     for dep in (app.state.repo, app.state.commander):
         close = getattr(dep, "close", None)
         if close:
@@ -87,6 +94,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="SmartFactory Dashboard API", lifespan=lifespan)
 app.include_router(mes_router)
+app.include_router(erp_router)
 
 
 def repo(request: Request):
@@ -151,3 +159,22 @@ def sensors(machine_id: str, metric: str, since: datetime | None = None,
     if metric not in m.sensors:
         raise HTTPException(404, f"{machine_id}에 센서 없음: {metric}")
     return [Point(ts=ts.astimezone(TZ), value=v) for ts, v in r.sensors(machine_id, metric, since, limit)]
+
+
+def live_payload(r) -> dict:
+    """화면 머리말과 설비 상태 지도에 1초마다 밀어 주는 내용."""
+    row = r.clock()
+    clock = Clock(factory_ts=row[0].astimezone(TZ), speed=row[1], updated_at=row[2]) if row else None
+    return jsonable_encoder({"clock": clock, "machines": machine_status_list(r, CFG, TZ)})
+
+
+@app.websocket("/api/ws/live")
+async def live(ws: WebSocket):
+    """실시간 전송(결정 0001: 메인 화면부터 폴링 대신 WebSocket). 1초(현실)마다 공장 시각과 설비 상태를 보낸다."""
+    await ws.accept()
+    try:
+        while True:
+            await ws.send_json(await run_in_threadpool(live_payload, ws.app.state.repo))
+            await asyncio.sleep(1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass

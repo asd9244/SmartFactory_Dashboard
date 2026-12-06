@@ -1,37 +1,38 @@
-"""DB 통합 테스트: 실제 시뮬레이터 결과를 DB에 넣고, SQL로 계산한 값이 시뮬레이터에서 직접 센 값과 같은지 본다.
+"""DB 통합 테스트: 실제 시뮬레이터와 MES·ERP를 함께 돌려 DB에 넣고, API 값이 시뮬레이터에서 직접 센 값과 같은지 본다.
 
 TEST_DATABASE_URL(관리용 DB 주소, 예: postgresql://factory:factory@localhost:5432/postgres)이 있을 때만 돈다.
 그 서버에 factory_test DB를 새로 만들고 끝나면 지운다. 공장 DB는 건드리지 않는다.
+실시간 모드처럼 30분(공장 시간)마다: 시뮬레이터 진행 -> 이벤트 저장(수집기 흉내) -> MES·ERP 처리 -> 하달.
+4일째 08:00에 M-01 베어링 마모를 넣고, 5일째 12:00에 G-01 돌발 고장을 넣는다.
 """
 from __future__ import annotations
 
 import json
-import os
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 
-ADMIN_URL = os.environ.get("TEST_DATABASE_URL")
+from conftest import ADMIN_URL, fresh_db
+
 pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="TEST_DATABASE_URL 없음: DB 통합 테스트 건너뜀")
 
 if ADMIN_URL:
     import psycopg
-    from psycopg.conninfo import make_conninfo
     from fastapi.testclient import TestClient
 
     from backend.app import app
     from backend.repo import PgRepo
     from backend.service import MesService
     from simulator import config
-    from simulator.core import Factory, ListSink
+    from simulator.core import Factory, FaultCommand, ListSink
     from simulator.mqtt_io import parse_workorder
 
     CFG = config.load()
 
-DAYS = 3
-INIT_SQL = Path(__file__).resolve().parents[2] / "db" / "init.sql"
+DAYS = 8
+STEP = 30
+INJECT = {3 * 1440: FaultCommand("t1", "M-01", "bearing"), 4 * 1440 + 240: FaultCommand("t2", "G-01", "breakdown")}
 
 
 class Collect:
@@ -47,50 +48,51 @@ class Collect:
 
 @pytest.fixture(scope="module")
 def world():
-    with psycopg.connect(ADMIN_URL, autocommit=True) as c:
-        c.execute("DROP DATABASE IF EXISTS factory_test WITH (FORCE)")
-        c.execute("CREATE DATABASE factory_test")
-    url = make_conninfo(ADMIN_URL, dbname="factory_test")
-    with psycopg.connect(url, autocommit=True) as c:
-        c.execute(INIT_SQL.read_text(encoding="utf-8"))
-
-    repo = PgRepo(url, last_seq=len(CFG.processes))
-    cmd = Collect()
-    svc = MesService(CFG, repo, cmd)
-    sink = ListSink()
-    factory = Factory(CFG, sink)
-    # 실시간 모드와 같은 순서: 매일 08:00에 주문 -> 계획 -> 하달 -> 시뮬레이터가 받아서 수행
-    for day in range(DAYS):
-        factory.run_until(day * 1440)
-        before = len(cmd.sent)
-        svc.tick(CFG.start_time + timedelta(days=day))
-        for p in cmd.sent[before:]:
-            factory.submit(parse_workorder(json.dumps(p).encode()))
-    end_min = DAYS * 1440
-    factory.run_until(end_min)
-    end = CFG.factory_time(end_min)
-
-    # 수집기가 하는 일을 흉내: 이벤트를 machine_event에, 공장 시각을 sim_clock에
-    with psycopg.connect(url, autocommit=True) as c:
-        c.cursor().executemany(
-            "INSERT INTO machine_event (ts, machine_id, event_type, event_id, wo_id, lot_id, data) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            [(CFG.factory_time(e.t), e.machine, e.type, f"t-{i}", e.data.get("wo_id"), e.data.get("lot_id"),
-              json.dumps(e.data, ensure_ascii=False)) for i, e in enumerate(sink.events)])
-        c.execute("INSERT INTO sim_clock (id, factory_ts, speed) VALUES (1, %s, 60)", (end,))
-
-    app.state.repo, app.state.commander, app.state.start_mes_loop = repo, cmd, False
-    with TestClient(app) as client:
-        yield {"repo": repo, "sink": sink, "client": client, "end": end, "end_min": end_min, "sent": cmd.sent}
-    del app.state.repo, app.state.commander, app.state.start_mes_loop
-    repo.close()
-    with psycopg.connect(ADMIN_URL, autocommit=True) as c:
-        c.execute("DROP DATABASE IF EXISTS factory_test WITH (FORCE)")
+    with fresh_db("factory_test") as url:
+        repo = PgRepo(url, last_seq=len(CFG.processes))
+        cmd = Collect()
+        svc = MesService(CFG, repo, cmd)
+        sink = ListSink()
+        factory = Factory(CFG, sink)
+        conn = psycopg.connect(url, autocommit=True)
+        done = 0
+        min_stock = {}
+        waits_seen = []
+        for t in range(0, DAYS * 1440 + 1, STEP):
+            factory.run_until(t)
+            if t in INJECT:
+                assert factory.inject(INJECT[t])
+            new = sink.events[done:]
+            conn.cursor().executemany(
+                "INSERT INTO machine_event (ts, machine_id, event_type, event_id, wo_id, lot_id, data) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(CFG.factory_time(e.t), e.machine, e.type, f"t-{done + i}", e.data.get("wo_id"), e.data.get("lot_id"),
+                  json.dumps(e.data, ensure_ascii=False)) for i, e in enumerate(new)])
+            done = len(sink.events)
+            now = CFG.factory_time(t)
+            conn.execute("INSERT INTO sim_clock (id, factory_ts, speed) VALUES (1, %s, 60) "
+                         "ON CONFLICT (id) DO UPDATE SET factory_ts = excluded.factory_ts", (now,))
+            before = len(cmd.sent)
+            svc.tick(now)
+            for p in cmd.sent[before:]:
+                factory.submit(parse_workorder(json.dumps(p).encode()))
+            for mat, st in repo.material_status().items():
+                min_stock[mat] = min(min_stock.get(mat, st["stock"]), st["stock"])
+            if any(m.state == "BREAKDOWN" for m in factory.machines.values()):
+                waits_seen += [(t, f.wait) for f in svc.order_forecasts(now).values() if f.wait]
+        conn.close()
+        end_min = DAYS * 1440
+        app.state.repo, app.state.commander, app.state.start_mes_loop = repo, cmd, False
+        with TestClient(app) as client:
+            yield {"repo": repo, "sink": sink, "client": client, "end": CFG.factory_time(end_min), "end_min": end_min,
+                   "sent": cmd.sent, "url": url, "min_stock": min_stock, "waits": waits_seen}
+        del app.state.repo, app.state.commander, app.state.start_mes_loop
+        repo.close()
 
 
 def test_every_work_order_was_dispatched_once(world):
     wos = world["client"].get("/api/work-orders", params={"limit": 2000}).json()
-    assert len(wos) == len(world["sent"]) == DAYS * 16
+    assert len(wos) == len(world["sent"]) > 100
     assert all(w["dispatched_ts"] for w in wos)
     assert len({p["wo_id"] for p in world["sent"]}) == len(world["sent"])
 
@@ -110,19 +112,19 @@ def test_lot_progress_and_defects_match_simulator(world):
     failed = Counter(e.data["lot_id"] for e in ev if e.type == "part_done" and e.data.get("pass") is False)
     inspected = Counter(e.data["lot_id"] for e in ev if e.type == "part_done" and "pass" in e.data)
     lots = world["client"].get("/api/lots", params={"limit": 1000}).json()
-    assert len(lots) == DAYS * 4
+    assert len(lots) >= DAYS * 4
     for lt in lots:
         assert lt["steps_done"] == steps[lt["lot_id"]]
         assert lt["failed"] == failed[lt["lot_id"]]
         assert lt["good"] == inspected[lt["lot_id"]] - failed[lt["lot_id"]]
         assert (lt["status"] == "DONE") == (steps[lt["lot_id"]] == 4)
-    assert sum(lt["status"] == "DONE" for lt in lots) >= 4      # 첫날 LOT은 3일 안에 끝난다
+    assert sum(lt["status"] == "DONE" for lt in lots) >= len(lots) // 2
 
 
 def test_lot_trace(world):
-    lot_id = "T20261201-01-L1"
+    lot_id = world["client"].get("/api/lots", params={"limit": 1000}).json()[-1]["lot_id"]   # 가장 먼저 만든 LOT
     body = world["client"].get(f"/api/lots/{lot_id}").json()
-    assert body["lot"]["material_lot"] == "RB-20261201-01"
+    assert body["lot"]["material_lot"].startswith("PO-")
     assert [w["process"] for w in body["work_orders"]] == ["선반", "밀링", "연마", "검사"]
     machines = {e.data["seq"]: e.machine for e in world["sink"].events
                 if e.type == "wo_start" and e.data["lot_id"] == lot_id}
@@ -176,3 +178,118 @@ def test_machine_status_is_last_state(world):
             last[e.machine] = e.data["state"]
     body = world["client"].get("/api/machines/status").json()
     assert {s["id"]: s["state"] for s in body} == last
+
+
+# ---- 3일차: 고장, ERP, 납기 예측, 메인 화면, 원가 ----
+def _passes_by_order(sink):
+    """주문별 합격품 검사 시각(시각 순). LOT ID 앞부분이 주문 ID다."""
+    out = defaultdict(list)
+    for e in sink.events:
+        if e.type == "part_done" and e.data.get("pass") is True:
+            out[e.data["lot_id"].rsplit("-", 1)[0]].append(e.t)
+    return out
+
+
+def test_injected_faults_happened(world):
+    causes = {(e.machine, e.data["cause"]) for e in world["sink"].events if e.type == "breakdown"}
+    assert ("M-01", "bearing") in causes and ("G-01", "random") in causes
+
+
+def test_breakdown_shows_up_as_delay_reason(world):
+    kinds = {(w.kind, w.where) for _, w in world["waits"]}
+    assert ("breakdown", "M-01") in kinds
+
+
+def test_orders_ship_when_good_reaches_qty(world):
+    orders = world["client"].get("/api/orders", params={"limit": 2000}).json()
+    passes = _passes_by_order(world["sink"])
+    end = world["end_min"]
+    assert len(orders) > 2 * DAYS
+    for o in orders:
+        created = CFG.minutes_of(__import__("datetime").datetime.fromisoformat(o["created_ts"]))
+        need = o["qty"] - o["allocated"]
+        if o["shipped_ts"]:
+            # 출하 시각 = need번째 합격품 검사 시각
+            got = CFG.minutes_of(__import__("datetime").datetime.fromisoformat(o["shipped_ts"]))
+            assert got == pytest.approx(passes[o["order_id"]][need - 1] if need > 0 else created, abs=1e-6)
+            assert o["late"] == (o["margin_hours"] < 0)
+        elif created < end - 3 * 1440:
+            pytest.fail(f"{o['order_id']}: 3일 넘게 출하 안 됨")
+        else:
+            assert o["predicted_end"] is not None
+
+
+def test_material_stock_never_negative_and_lots_use_received_material(world):
+    assert all(v >= 0 for v in world["min_stock"].values())
+    with psycopg.connect(world["url"]) as c:
+        rows = c.execute("SELECT l.lot_id, l.material, l.material_lot, p.material, p.received_ts, l.issued_ts "
+                         "FROM product_lot l LEFT JOIN purchase_order p ON p.po_id = l.material_lot "
+                         "WHERE l.issued_ts IS NOT NULL").fetchall()
+        assert rows
+        for lot, mat, po, po_mat, received, issued in rows:
+            assert po_mat == mat and received is not None and received <= issued, lot
+        pos = c.execute("SELECT count(*) FROM purchase_order WHERE po_id NOT LIKE '%-0000'").fetchone()[0]
+    assert pos >= 1                                   # 8일이면 재주문점 아래로 내려가 발주가 나간다
+    stock = world["client"].get("/api/stock").json()
+    assert {m["material"] for m in stock["materials"]} == set(CFG.raw["materials"])
+
+
+def test_summary_kpis_match_direct_count(world):
+    body = world["client"].get("/api/summary", params={"hours": 48}).json()
+    end = world["end_min"]
+    t0 = end - 48 * 60
+    insp = [e for e in world["sink"].events if e.type == "part_done" and "pass" in e.data and t0 < e.t <= end]
+    good = sum(e.data["pass"] for e in insp)
+    assert body["inspected"] == len(insp) and body["good"] == good
+    planned = sum(p["qty"] for p in world["sent"] if p["seq"] == len(CFG.processes)
+                  and t0 < CFG.minutes_of(__import__("datetime").datetime.fromisoformat(p["planned_end"])) <= end)
+    assert body["planned"] == planned
+    assert body["achievement"] == pytest.approx(good / planned)
+    orders = world["client"].get("/api/orders", params={"limit": 2000}).json()
+    win = [o for o in orders if o["shipped_ts"]
+           and t0 < CFG.minutes_of(__import__("datetime").datetime.fromisoformat(o["shipped_ts"])) <= end]
+    assert body["shipped"] == len(win) and body["on_time"] == sum(not o["late"] for o in win)
+    assert len(body["machines"]) == len(CFG.machines)
+    assert body["bottleneck"] in {m.id for m in CFG.machines} | {None}
+
+
+def test_unit_cost_matches_direct_count(world):
+    sink, end = world["sink"], world["end_min"]
+    t0 = end - 7 * 1440
+    hourly = CFG.raw["cost"]["machine_hourly"]
+    proc = {m.id: m.process for m in CFG.machines}
+    insp = defaultdict(list)
+    for e in sink.events:
+        if e.type == "part_done" and "pass" in e.data:
+            insp[e.data["lot_id"]].append(e)
+    lot_qty = {p["lot_id"]: (p["qty"], p["product"]) for p in world["sent"]}
+    done = {lot for lot, es in insp.items() if len(es) >= lot_qty[lot][0] and t0 < max(e.t for e in es) <= end}
+    # 상태 구간(설비별): SETUP 시간을 그 작업지시의 LOT에
+    setup = Counter()
+    by_m = defaultdict(list)
+    for e in sink.events:
+        if e.type == "state":
+            by_m[e.machine].append(e)
+    for m, es in by_m.items():
+        for a, b in zip(es, es[1:]):
+            if a.data["state"] == "SETUP" and a.data.get("wo_id"):
+                lot = a.data["wo_id"].rsplit("-", 1)[0]
+                if lot in done:
+                    setup[lot] += (b.t - a.t) / 60 * hourly[proc[m]]
+    agg = defaultdict(lambda: [0, 0, 0.0])           # 투입, 양품, 비용
+    for e in sink.events:
+        if e.type == "part_done" and e.data["lot_id"] in done:
+            agg[lot_qty[e.data["lot_id"]][1]][2] += e.data["cycle_min"] / 60 * hourly[proc[e.machine]]
+    for lot in done:
+        qty, prod = lot_qty[lot]
+        mat = CFG.products[prod]["material"]
+        agg[prod][0] += qty
+        agg[prod][1] += sum(e.data["pass"] for e in insp[lot])
+        agg[prod][2] += qty * CFG.raw["materials"][mat]["unit_cost"] + setup[lot]
+    body = {c["product"]: c for c in world["client"].get("/api/costs", params={"days": 7}).json()}
+    assert set(body) == set(agg)
+    for prod, (started, good, total) in agg.items():
+        c = body[prod]
+        assert c["started"] == started and c["good"] == good
+        assert c["unit_cost"] == pytest.approx(total / good, abs=0.1)
+        assert c["material"] + c["processing"] + c["defect_loss"] == pytest.approx(c["unit_cost"], abs=0.3)

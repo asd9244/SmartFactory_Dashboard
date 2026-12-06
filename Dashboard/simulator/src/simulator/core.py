@@ -23,6 +23,10 @@ MINOR_STOP = "MINOR_STOP"    # 짧은 정지(소재 걸림 등)
 TOOL_CHANGE = "TOOL_CHANGE"  # 공구 교체
 HANDOVER = "HANDOVER"        # 교대 인수인계로 정지(계획 정지)
 OFF = "OFF"                  # 비근무(어느 교대에도 속하지 않는 시간)
+BREAKDOWN = "BREAKDOWN"      # 고장 정지(수리 중)
+
+# 고장 원인
+RANDOM, BEARING, COOLING = "random", "bearing", "cooling"
 
 EPS = 1e-9
 
@@ -62,6 +66,14 @@ class WorkOrder:
     product: str
     qty: int
     material_lot: str = ""
+
+
+@dataclass(frozen=True)
+class FaultCommand:
+    """제어 화면에서 넣는 고장·조짐. kind: breakdown(돌발 고장 지금) | bearing(베어링 마모 빠르게) | cooling(냉각 이상 시작)."""
+    cmd_id: str
+    machine: str
+    kind: str
 
 
 class Sink(Protocol):
@@ -167,6 +179,7 @@ class Machine:
         self.noise_rng = random.Random(f"{seed}:{mc.id}:sensor")
         self.queue: list[WorkOrder] = []
         self.state = OFF
+        self._state_wo: str | None = None    # 마지막 상태 이벤트에 적은 작업지시
         self._run_acc = 0.0     # 누적 가동 시간(분)
         self._run_since = 0.0   # 지금 가동이 시작된 시각
         self._wake = self.env.event()
@@ -186,6 +199,22 @@ class Machine:
         self._over_reported = False
         temp = next((p for p in mc.sensors.values() if "ambient" in p), None)
         self.temp = float(temp["ambient"]) if temp else 0.0
+        # 고장. 난수열을 따로 둬서 고장이 공정 판단(셋업 시간, 불량 등) 난수에 영향을 주지 않게
+        self.fault_rng = random.Random(f"{seed}:{mc.id}:fault")
+        self.faults = raw.get("faults") or {}
+        self._kick = self.env.event()          # 버튼으로 넣은 고장·조짐을 바로 반영하려고 기다림을 깨운다
+        self.pending_breakdown: str | None = None
+        fr = self.faults.get("random")
+        self.until_random = self.fault_rng.expovariate(1 / (fr["mtbf_hours"] * 60)) if fr else math.inf
+        fb = self.faults.get("bearing")
+        self.has_bearing = bool(fb) and mc.process in fb["processes"]
+        self.bearing_p, self.bearing_rate = 0.0, 0.0      # 진행도 0~1, 가공 1분당 증가량
+        if self.has_bearing:
+            self._new_bearing()
+        fc = self.faults.get("cooling")
+        self.has_cooling = bool(fc) and mc.process in fc["processes"]
+        self.cool_active, self.cool_p, self.cool_rate = False, 0.0, 0.0
+        self.until_cooling = self._next_cooling() if self.has_cooling else math.inf
         self.env.process(self._run())
         self.env.process(self._sensors())
 
@@ -196,15 +225,18 @@ class Machine:
             return self._run_acc + self.env.now - self._run_since
         return self._run_acc
 
-    def _set_state(self, state: str) -> None:
-        if state == self.state:
+    def _set_state(self, state: str, **extra: Any) -> None:
+        wo_id = self.current_wo.wo_id if self.current_wo else None
+        # 상태가 같아도 작업지시가 바뀌면 알린다(셋업 없이 이어서 가공할 때 어느 작업지시인지 맞게)
+        if state == self.state and wo_id == self._state_wo:
             return
+        self._state_wo = wo_id
         if self.state == RUN:
             self._run_acc += self.env.now - self._run_since
         if state == RUN:
             self._run_since = self.env.now
         self.state = state
-        data = {"state": state}
+        data = {"state": state, **extra}
         if self.current_wo:
             data["wo_id"] = self.current_wo.wo_id
         self._event("state", data)
@@ -216,31 +248,138 @@ class Machine:
         if not self._wake.triggered:
             self._wake.succeed()
 
+    def _wait(self, delay: float):
+        """delay분 기다린다. 버튼으로 고장·조짐이 들어오면 일찍 깬다. 실제로 지난 시간을 돌려준다."""
+        if self._kick.triggered:
+            self._kick = self.env.event()
+        t0 = self.env.now
+        yield self.env.timeout(delay) | self._kick
+        return self.env.now - t0
+
     def _spend(self, minutes: float, state: str, stoppable: bool = False):
         """근무 시간으로 minutes분 동안 state로 일한다. 인수인계가 오면 멈췄다가 이어서 한다.
 
-        stoppable이면(가공 중) 짧은 정지가 끼어들 수 있다.
+        stoppable이면(가공 중) 짧은 정지와 고장이 끼어들 수 있다. 고장 조짐도 이때만 진행한다.
         """
         remaining = minutes
         while remaining > EPS:
+            if self.pending_breakdown:
+                yield from self._breakdown(self.pending_breakdown)
+                continue
             end = self.cal.shift_end(self.env.now)
             if end is None:
                 self._set_state(self.cal.stop_reason(self.env.now))
-                yield self.env.timeout(self.cal.next_start(self.env.now) - self.env.now)
+                yield from self._wait(self.cal.next_start(self.env.now) - self.env.now)
                 continue
-            if stoppable and self.until_stop <= EPS:
-                lo, hi = self._stop_minutes
-                yield from self._spend(self.rng.uniform(lo, hi), MINOR_STOP)
-                self.until_stop = self.rng.expovariate(1 / self._stop_mean)
-                continue
+            if stoppable:
+                cause = self._fault_due()
+                if cause:
+                    yield from self._breakdown(cause)
+                    continue
+                if self.until_stop <= EPS:
+                    lo, hi = self._stop_minutes
+                    yield from self._spend(self.rng.uniform(lo, hi), MINOR_STOP)
+                    self.until_stop = self.rng.expovariate(1 / self._stop_mean)
+                    continue
             self._set_state(state)
             step = min(remaining, end - self.env.now)
             if stoppable:
-                step = min(step, self.until_stop)
-            yield self.env.timeout(step)
-            remaining -= step
+                step = min(step, self.until_stop, self._time_to_fault())
+            spent = yield from self._wait(step)
+            remaining -= spent
             if stoppable:
-                self.until_stop -= step
+                self.until_stop -= spent
+                self._age(spent)
+
+    # ---- 고장 ----
+    def _new_bearing(self) -> None:
+        life = self.faults["bearing"]["life_hours"]
+        hours = max(life["min"], self.fault_rng.gauss(life["mean"], life["sd"]))
+        self.bearing_p, self.bearing_rate = 0.0, 1 / (hours * 60)
+        self.sink.truth(Truth(self.env.now, "bearing_installed", {"machine": self.mc.id, "life_hours": round(hours, 2)}))
+
+    def _next_cooling(self) -> float:
+        return self.fault_rng.expovariate(1 / (self.faults["cooling"]["onset_hours"] * 60))
+
+    def _start_cooling(self, rise_min: float, injected: bool = False) -> None:
+        self.cool_active, self.cool_p, self.cool_rate = True, 0.0, 1 / rise_min
+        self.sink.truth(Truth(self.env.now, "cooling_onset", {
+            "machine": self.mc.id, "rise_hours": round(rise_min / 60, 2), "injected": injected}))
+
+    def _time_to_fault(self) -> float:
+        """가공 시간으로 다음 고장 관련 사건(고장, 냉각 이상 시작)까지 남은 분."""
+        t = self.until_random
+        if self.has_bearing:
+            t = min(t, (1 - self.bearing_p) / self.bearing_rate)
+        if self.has_cooling:
+            t = min(t, (1 - self.cool_p) / self.cool_rate if self.cool_active else self.until_cooling)
+        return max(t, 0.0)
+
+    def _age(self, run_min: float) -> None:
+        """가공한 시간만큼 고장 조짐을 진행시킨다."""
+        self.until_random -= run_min
+        if self.has_bearing:
+            self.bearing_p = min(1.0, self.bearing_p + run_min * self.bearing_rate)
+        if self.has_cooling:
+            if self.cool_active:
+                self.cool_p = min(1.0, self.cool_p + run_min * self.cool_rate)
+            else:
+                self.until_cooling -= run_min
+
+    def _fault_due(self) -> str | None:
+        """지금 고장 나야 하면 그 원인. 냉각 이상이 시작될 때가 되면 시작만 시킨다(정지는 아님)."""
+        if self.has_cooling and not self.cool_active and self.until_cooling <= EPS:
+            lo, hi = self.faults["cooling"]["rise_hours"]
+            self._start_cooling(self.fault_rng.uniform(lo, hi) * 60)
+        if self.until_random <= EPS:
+            return RANDOM
+        if self.has_bearing and self.bearing_p >= 1 - EPS:
+            return BEARING
+        if self.has_cooling and self.cool_active and self.cool_p >= 1 - EPS:
+            return COOLING
+        return None
+
+    def _breakdown(self, cause: str):
+        """고장 정지 -> 수리(달력 시간, 교대와 무관) -> 원인을 되돌린다."""
+        self.pending_breakdown = None
+        lo, hi = self.faults[cause]["repair_hours"]
+        repair = self.fault_rng.uniform(lo, hi) * 60
+        self._event("breakdown", {"cause": cause})
+        self._set_state(BREAKDOWN, cause=cause)
+        self.sink.truth(Truth(self.env.now, "breakdown", {"machine": self.mc.id, "cause": cause,
+                                                          "repair_min": round(repair, 2)}))
+        yield self.env.timeout(repair)
+        if cause == RANDOM:
+            self.until_random = self.fault_rng.expovariate(1 / (self.faults["random"]["mtbf_hours"] * 60))
+        elif cause == BEARING:
+            self._new_bearing()
+        elif cause == COOLING:
+            self.cool_active, self.cool_p = False, 0.0
+            self.until_cooling = self._next_cooling()
+        self._event("repaired", {"cause": cause, "repair_min": round(repair, 2)})
+
+    def inject(self, kind: str) -> bool:
+        """제어 화면 버튼. 해당 설비에 맞지 않거나 이미 고장 중이면 False."""
+        if self.state == BREAKDOWN:
+            return False
+        inj = self.faults.get("inject", {})
+        if kind == "breakdown" and "random" in self.faults:
+            self.pending_breakdown = RANDOM
+        elif kind == "bearing" and self.has_bearing:
+            # 진행도는 이어 가고(진동이 튀지 않게), 남은 수명만 줄인다
+            self.bearing_rate = max(self.bearing_rate, (1 - self.bearing_p) / (inj["bearing_hours"] * 60))
+        elif kind == "cooling" and self.has_cooling:
+            if self.cool_active:
+                self.cool_rate = max(self.cool_rate, (1 - self.cool_p) / (inj["cooling_hours"] * 60))
+            else:
+                self._start_cooling(inj["cooling_hours"] * 60, injected=True)
+        else:
+            return False
+        self.sink.truth(Truth(self.env.now, "inject", {"machine": self.mc.id, "kind": kind}))
+        if not self._kick.triggered:
+            self._kick.succeed()
+        self.wake()
+        return True
 
     # ---- 작업 ----
     def _next_ready(self) -> WorkOrder | None:
@@ -257,6 +396,9 @@ class Machine:
     def _run(self):
         env = self.env
         while True:
+            if self.pending_breakdown:
+                yield from self._breakdown(self.pending_breakdown)
+                continue
             wo = self._next_ready()
             if wo is None:
                 end = self.cal.shift_end(env.now)
@@ -267,6 +409,8 @@ class Machine:
                 else:
                     self._set_state(IDLE)
                     yield self._wake | env.timeout(end - env.now)
+                if self._kick.triggered:
+                    self._kick = env.event()
                 continue
             self.queue.remove(wo)
             yield from self._do(wo)
@@ -299,12 +443,14 @@ class Machine:
                 data.update(self._inspect(piece, wo.product))
             else:
                 # 불량 판정 난수는 항상 뽑는다: 이미 불량인 제품이어도 난수열이 일정하도록
-                p = base_rate + (tool["over_limit"]["defect_rate"] if over else 0.0)
+                hot = self.has_cooling and self.cool_active and self.cool_p >= self.faults["cooling"]["defect_from"]
+                p = (base_rate + (tool["over_limit"]["defect_rate"] if over else 0.0)
+                     + (self.faults["cooling"]["defect_rate"] if hot else 0.0))
                 if self.rng.random() < p and piece.defect is None:
                     piece.defect = self.mc.id
                     self.sink.truth(Truth(self.env.now, "defect", {
                         "machine": self.mc.id, "lot_id": wo.lot_id, "piece": piece.index,
-                        "cause": "tool_wear" if over else "base"}))
+                        "cause": "tool_wear" if over else "cooling" if hot else "base"}))
                 if self.has_tool:
                     self.wear += tool["wear_per_piece"][wo.product]
                     if self.wear > self.tool_life and not self._over_reported:
@@ -348,12 +494,18 @@ class Machine:
                 if "ambient" in p:
                     # 1차 지연: 가공 중이면 제품별 running 온도로, 멈추면 주변 온도로 서서히 간다
                     target = p["running"][prod] if running and prod else p["ambient"]
+                    if running and prod and self.has_cooling and metric == "coolant_temp" and self.cool_active:
+                        target += self.faults["cooling"]["temp_rise"] * self.cool_p
                     self.temp += (target - self.temp) * (1 - math.exp(-dt / p["tau_min"]))
                     value = self.temp
                 else:
                     value = p["base"][prod] if prod else 0.0
                     if self.has_tool and metric in tool["sensor_gain"]:
                         value += tool["sensor_gain"][metric] * self.wear / tool["life_mean"]
+                    if self.has_bearing and metric in self.faults["bearing"]["sensor_gain"]:
+                        k = self.faults["bearing"]["curve"]   # 점점 빠르게: (e^(kp)-1)/(e^k-1)
+                        value += (self.faults["bearing"]["sensor_gain"][metric]
+                                  * math.expm1(k * self.bearing_p) / math.expm1(k))
                 # 잡음은 멈춘 동안에도 뽑는다: 난수열이 상태 변화와 무관하게 일정하도록
                 noise = self.noise_rng.gauss(0.0, p["noise"])
                 if running:
@@ -393,6 +545,14 @@ class Factory:
         m.queue.append(wo)
         m.wake()
         return True
+
+    def inject(self, cmd: FaultCommand) -> bool:
+        """제어 화면에서 넣은 고장·조짐. 같은 명령을 두 번 받으면 무시한다."""
+        m = self.machines.get(cmd.machine)
+        if m is None or cmd.cmd_id in self._seen:
+            return False
+        self._seen.add(cmd.cmd_id)
+        return m.inject(cmd.kind)
 
     def notify(self) -> None:
         """LOT 공정이 끝났음을 모든 설비에 알린다(다음 공정이 시작할 수 있게)."""

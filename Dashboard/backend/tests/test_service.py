@@ -1,37 +1,26 @@
+"""MES·ERP 처리(service.py)를 실제 DB에 붙여 시험한다. TEST_DATABASE_URL이 있을 때만 돈다."""
+from __future__ import annotations
+
+import json
 from datetime import timedelta
 
-from backend.service import MesService
-from simulator import config
+import pytest
 
-CFG = config.load()
-T0 = CFG.start_time
+from conftest import ADMIN_URL, fresh_db
 
+pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="TEST_DATABASE_URL 없음: DB 시험 건너뜀")
 
-class FakeRepo:
-    def __init__(self):
-        self.orders, self.lots, self.wos, self.dispatched = {}, [], [], {}
+if ADMIN_URL:
+    import psycopg
 
-    def order_exists(self, order_id):
-        return order_id in self.orders
+    from backend import erp
+    from backend.repo import PgRepo
+    from backend.service import MesService
+    from simulator import config
 
-    def machine_loads(self):
-        out = {}
-        for w in self.wos:
-            if w.machine_id not in out or w.planned_end > out[w.machine_id][0]:
-                out[w.machine_id] = (w.planned_end, w.product)
-        return out
-
-    def insert_plan(self, orders, lots, wos):
-        self.orders.update({o.order_id: o for o in orders})
-        self.lots += lots
-        self.wos += wos
-
-    def undispatched(self, limit=500):
-        lot_mat = {lt.lot_id: lt.material_lot for lt in self.lots}
-        return [(w, lot_mat[w.lot_id]) for w in self.wos if w.wo_id not in self.dispatched][:limit]
-
-    def mark_dispatched(self, wo_id, ts):
-        self.dispatched[wo_id] = ts
+    CFG = config.load()
+    T0 = CFG.start_time
+    TABLES = "machine_event, work_order, product_lot, purchase_order, customer_order, sim_clock, sim_truth"
 
 
 class FakeCommander:
@@ -44,49 +33,164 @@ class FakeCommander:
         self.sent.append((machine_id, payload))
 
 
-def test_orders_released_once_per_day_at_0800():
-    repo, cmd = FakeRepo(), FakeCommander()
-    svc = MesService(CFG, repo, cmd)
+@pytest.fixture(scope="module")
+def db():
+    with fresh_db("factory_test_svc") as url:
+        repo = PgRepo(url, last_seq=len(CFG.processes))
+        yield url, repo
+        repo.close()
+
+
+@pytest.fixture
+def env(db):
+    url, repo = db
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute(f"TRUNCATE {TABLES}")
+    cmd = FakeCommander()
+    return url, repo, cmd, MesService(CFG, repo, cmd)
+
+
+def sql(url, q, args=()):
+    with psycopg.connect(url, autocommit=True) as c:
+        cur = c.execute(q, args)
+        return cur.fetchall() if cur.description else None
+
+
+_seq = [0]
+
+
+def event(url, minute, machine, type_, **data):
+    _seq[0] += 1
+    sql(url, "INSERT INTO machine_event (ts, machine_id, event_type, event_id, wo_id, lot_id, data) "
+             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (CFG.factory_time(minute), machine, type_, f"e{_seq[0]}", data.get("wo_id"), data.get("lot_id"),
+         json.dumps(data, ensure_ascii=False)))
+
+
+def inspect_lot(url, lot_id, qty, fail=0, minute=100.0):
+    """LOT 검사 결과를 넣는다(앞쪽 fail개 불합격)."""
+    for i in range(qty):
+        event(url, minute + i * 0.01, "Q-01", "part_done", wo_id=f"{lot_id}-4", lot_id=lot_id, piece=i + 1,
+              product="A", cycle_min=1, diameter=20.0, **{"pass": i >= fail})
+
+
+def test_initial_stock_and_daily_orders_once(env):
+    url, repo, cmd, svc = env
     svc.tick(T0 - timedelta(minutes=1))
-    assert repo.orders == {}
+    assert sql(url, "SELECT count(*) FROM customer_order")[0][0] == 0
+    assert sorted(sql(url, "SELECT po_id, qty FROM purchase_order WHERE received_ts IS NOT NULL")) == \
+        [("PO-CS-0000", 1000), ("PO-SS-0000", 600)]
     svc.tick(T0)
-    svc.tick(T0 + timedelta(minutes=5))          # 같은 날 다시 불러도 또 내지 않는다
-    assert sorted(repo.orders) == ["T20261201-01", "T20261201-02", "T20261201-03"]
-    assert len(repo.lots) == 4 and len(repo.wos) == 16      # A 60 -> 30+30, B 50, C 40 / LOT마다 공정 4개
-    svc.tick(T0 + timedelta(days=1))
-    assert len(repo.orders) == 6
+    svc.tick(T0 + timedelta(minutes=5))                     # 같은 날 다시 불러도 또 내지 않는다
+    _, day0 = erp.orders_for_day(CFG, 0)
+    assert sorted(r[0] for r in sql(url, "SELECT order_id FROM customer_order")) == [o.order_id for o in day0]
+    # LOT 수량 = 주문 수량 + 여유 2%(올림)
+    for o in day0:
+        assert sql(url, "SELECT sum(qty) FROM product_lot WHERE order_id = %s", (o.order_id,))[0][0] == \
+            erp.make_qty(o.qty, 0.02)
 
 
-def test_catch_up_missed_days():
-    repo = FakeRepo()
-    MesService(CFG, repo, FakeCommander()).tick(T0 + timedelta(days=2, hours=1))
-    assert len(repo.orders) == 9                             # 꺼져 있던 동안의 날도 낸다
+def test_catch_up_missed_days(env):
+    url, repo, cmd, svc = env
+    svc.tick(T0 + timedelta(days=2, hours=1))
+    n = sum(len(erp.orders_for_day(CFG, d)[1]) for d in range(3))
+    assert sql(url, "SELECT count(*) FROM customer_order")[0][0] == n
 
 
-def test_dispatch_sends_each_work_order_to_its_machine():
-    repo, cmd = FakeRepo(), FakeCommander()
-    MesService(CFG, repo, cmd).tick(T0)
-    assert len(cmd.sent) == 16 and len(repo.dispatched) == 16
+def test_lots_get_material_and_work_orders_and_are_dispatched(env):
+    url, repo, cmd, svc = env
+    svc.tick(T0)
+    lots = sql(url, "SELECT lot_id, material_lot, issued_ts FROM product_lot")
+    assert lots and all(m and m.startswith("PO-") and t is not None for _, m, t in lots)   # 처음 재고로 충분
+    assert len(cmd.sent) == 4 * len(lots)
     for machine, payload in cmd.sent:
-        assert payload["machine"] == machine
-        assert payload["material_lot"].startswith("RB-")
+        assert payload["machine"] == machine and payload["material_lot"].startswith("PO-")
+    stock = repo.material_status()
+    used = sql(url, "SELECT material, sum(qty) FROM product_lot GROUP BY 1")
+    for mat, q in used:
+        assert stock[mat]["stock"] == CFG.raw["materials"][mat]["initial"] - q
 
 
-def test_dispatch_retries_after_failure():
-    repo, cmd = FakeRepo(), FakeCommander(fail_after=5)
-    svc = MesService(CFG, repo, cmd)
+def test_lot_waits_for_material_then_reorder_and_receipt(env):
+    url, repo, cmd, svc = env
+    svc.tick(T0 - timedelta(minutes=1))
+    sql(url, "UPDATE purchase_order SET qty = 10 WHERE po_id = 'PO-SS-0000'")    # 스테인리스 재고를 10개로
+    t = T0 + timedelta(hours=1)
+    svc.add_order(t, "고객사9", "C", 60, 3)
+    svc.tick(t)
+    waiting = sql(url, "SELECT lot_id FROM product_lot WHERE material = '스테인리스 환봉' AND issued_ts IS NULL")
+    assert waiting                                                    # 재고 10개로는 LOT을 시작할 수 없다
+    po = sql(url, "SELECT po_id, qty, due_ts FROM purchase_order WHERE received_ts IS NULL AND material = '스테인리스 환봉'")
+    assert po and po[0][0] == "PO-SS-0001" and po[0][1] == 300 and po[0][2] == t + timedelta(days=2)
+    svc.tick(t + timedelta(days=2))                                   # 입고 -> 자재를 내주고 계획
+    left = sql(url, "SELECT count(*) FROM product_lot WHERE material = '스테인리스 환봉' AND issued_ts IS NULL")
+    assert left[0][0] == 0
+    mats = sql(url, "SELECT DISTINCT material_lot FROM product_lot WHERE order_id LIKE 'M%%'")
+    assert ("PO-SS-0001",) in mats
+
+
+def test_ship_when_good_reaches_order_qty_and_leftover_becomes_stock(env):
+    url, repo, cmd, svc = env
+    svc.add_order(T0, "고객사1", "A", 30, 3)                    # LOT 31개(여유 1개)
     svc.tick(T0)
-    assert len(repo.dispatched) == 5                         # 6번째에서 끊김 -> 멈춤
+    inspect_lot(url, "M20261201-01-L1", 31, fail=0, minute=300)
+    svc.tick(T0 + timedelta(hours=6))
+    shipped = sql(url, "SELECT shipped_ts FROM customer_order WHERE order_id = 'M20261201-01'")[0][0]
+    assert shipped == CFG.factory_time(300 + 29 * 0.01)        # 30번째 합격품 검사 시각
+    assert erp.free_stock(repo.order_goods())["A"] == 1
+    svc.add_order(T0 + timedelta(hours=7), "고객사2", "A", 30, 3)  # 여유 1개를 먼저 쓴다 -> 29 x 1.02 = 30개 생산
+    o = sql(url, "SELECT allocated FROM customer_order WHERE order_id = 'M20261201-02'")[0][0]
+    assert o == 1
+    assert sql(url, "SELECT sum(qty) FROM product_lot WHERE order_id = 'M20261201-02'")[0][0] == 30
+
+
+def test_shortfall_creates_makeup_lot(env):
+    url, repo, cmd, svc = env
+    svc.add_order(T0, "고객사1", "A", 30, 3)
+    svc.tick(T0)
+    inspect_lot(url, "M20261201-01-L1", 31, fail=3, minute=300)   # 양품 28개 -> 2개 부족
+    svc.tick(T0 + timedelta(hours=6))
+    mk = sql(url, "SELECT lot_id, qty, kind FROM product_lot WHERE kind = 'makeup'")
+    assert mk == [("M20261201-01-R1", 3, "makeup")]               # 2 x 1.02 올림 = 3
+    svc.tick(T0 + timedelta(hours=6, minutes=1))
+    assert sql(url, "SELECT count(*) FROM product_lot WHERE kind = 'makeup'")[0][0] == 1   # 두 번 만들지 않는다
+    inspect_lot(url, "M20261201-01-R1", 3, fail=0, minute=600)
+    svc.tick(T0 + timedelta(hours=11))
+    assert sql(url, "SELECT shipped_ts FROM customer_order WHERE order_id = 'M20261201-01'")[0][0] ==         CFG.factory_time(600 + 0.01)                              # 보충 LOT 2번째 합격품(28 + 2 = 30)
+
+
+def test_broken_machine_is_skipped_for_new_lots(env):
+    url, repo, cmd, svc = env
+    # 08:00 전(그날 ERP 주문 전)에 M-01이 베어링 고장(평균 수리 6시간). 주문 하나만 넣는다
+    event(url, -60, "M-01", "state", state="BREAKDOWN", cause="bearing")
+    event(url, -60, "M-02", "state", state="IDLE")
+    t = T0 - timedelta(minutes=59)
+    svc.add_order(t, "고객사1", "B", 40, 3)
+    svc.tick(t)
+    mills = sql(url, "SELECT machine_id FROM work_order WHERE process = '밀링'")
+    assert mills == [("M-02",)]
+
+
+def test_dispatch_retries_after_failure(env):
+    url, repo, _, svc = env
+    cmd = FakeCommander(fail_after=5)
+    svc.commander = cmd
+    svc.tick(T0)
+    total = sql(url, "SELECT count(*) FROM work_order")[0][0]
+    assert len(cmd.sent) == 5 and total > 5
     cmd.fail_after = None
     svc.tick(T0 + timedelta(minutes=1))
-    assert len(repo.dispatched) == 16 and len(cmd.sent) == 16   # 남은 것만 다시 보냄, 중복 없음
+    assert len(cmd.sent) == total                             # 남은 것만 다시 보냄, 중복 없음
+    assert sql(url, "SELECT count(*) FROM work_order WHERE dispatched_ts IS NULL")[0][0] == 0
 
 
-def test_later_day_plan_starts_after_earlier_work():
-    repo = FakeRepo()
-    svc = MesService(CFG, repo, FakeCommander())
+def test_forecast_shows_breakdown_as_delay_cause(env):
+    url, repo, cmd, svc = env
+    svc.add_order(T0, "고객사1", "A", 30, 3)
     svc.tick(T0)
-    first_g01_end = max(w.planned_end for w in repo.wos if w.machine_id == "G-01")
-    svc.tick(T0 + timedelta(days=1))
-    day2 = [w for w in repo.wos if w.wo_id.startswith("T20261202") and w.machine_id == "G-01"]
-    assert min(w.planned_start for w in day2) >= min(first_g01_end, T0 + timedelta(days=1))
+    mill = sql(url, "SELECT machine_id FROM work_order WHERE process = '밀링'")[0][0]
+    before = svc.order_forecasts(T0)["M20261201-01"].end
+    event(url, 1, mill, "state", state="BREAKDOWN", cause="bearing")
+    after = svc.order_forecasts(T0 + timedelta(minutes=1))["M20261201-01"]
+    assert after.end > before
+    assert after.wait.kind == "breakdown" and after.wait.where == mill

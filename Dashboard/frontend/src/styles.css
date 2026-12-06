@@ -103,3 +103,35 @@ table.clickable tbody tr:hover, tr.selected { background: color-mix(in srgb, var
 .progress .fill { display: block; height: 100%; background: var(--st-run); border-radius: 3px; }
 .chain { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 14px; }
 .filters h2 { margin: 0; }
+
+/* ---- 3일차: 고장 색, 메인 화면, 주문·자재·원가, 제어 ---- */
+.viz-root { --st-down: #dc3c3d; --warn: #fbb315; }   /* 상태 팔레트 critical·warning: 아이콘·글자와 함께만 쓴다 */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border-radius: 8px; padding: 12px 16px; }
+.tile .label { display: block; margin-bottom: 4px; }
+.tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .detail { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.flow { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 10px; align-items: center; }
+.flow .col { display: flex; flex-direction: column; gap: 8px; }
+.flow .col h3 { margin: 0; font-size: 13px; color: var(--text-secondary); font-weight: 500; }
+.mbox { border: 1px solid var(--grid); border-radius: 8px; padding: 8px 10px; font-size: 13px; position: relative; }
+.mbox.down { border: 2px solid var(--st-down); }
+.mbox.neck { box-shadow: 0 0 0 2px var(--text-primary); }
+.mbox .top { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.mbox .badge { font-size: 11px; border: 1px solid var(--text-primary); border-radius: 4px; padding: 0 4px; }
+.mbox .row { display: flex; justify-content: space-between; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.alert { color: var(--st-down); font-weight: 600; }
+.late { color: var(--st-down); font-weight: 600; }
+.late::before { content: "▲ "; }
+.ok { color: var(--text-secondary); }
+form.control { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+form.control label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+form.control input { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--grid); border-radius: 6px; padding: 4px 8px; width: 120px; }
+button.primary { background: var(--text-primary); color: var(--surface-1); border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer; font-weight: 600; }
+button.primary:disabled { opacity: .5; cursor: wait; }
+.notice { font-size: 13px; margin-top: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+.grid2 > .card + .card { margin-top: 0; }
+.meter { display: inline-block; width: 90px; height: 6px; border-radius: 3px; background: var(--grid); position: relative; vertical-align: middle; }
+.meter span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--st-run); }
+.meter i { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-primary); }

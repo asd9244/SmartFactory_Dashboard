@@ -9,7 +9,7 @@ import uuid
 import paho.mqtt.client as mqtt
 
 from .config import FactoryConfig
-from .core import MachineEvent, SensorReading, Truth, WorkOrder
+from .core import FaultCommand, MachineEvent, SensorReading, Truth, WorkOrder
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +32,15 @@ def speed_cmd_topic(cfg: FactoryConfig) -> str:
 
 def truth_topic(cfg: FactoryConfig) -> str:
     return f"factory/{cfg.uns['site']}/sim/truth"
+
+
+def fault_cmd_topic(cfg: FactoryConfig) -> str:
+    return f"factory/{cfg.uns['site']}/sim/cmd/fault"
+
+
+def parse_fault(payload: bytes) -> FaultCommand:
+    d = json.loads(payload)
+    return FaultCommand(cmd_id=str(d["cmd_id"]), machine=str(d["machine"]), kind=str(d["kind"]))
 
 
 def workorder_cmd_topic(cfg: FactoryConfig, machine: str = "+") -> str:

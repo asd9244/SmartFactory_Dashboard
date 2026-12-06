@@ -30,36 +30,56 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 
 | event_type | 뜻 | data |
 |---|---|---|
-| state | 설비 상태가 바뀜 | `state`: RUN(가공), IDLE(대기), SETUP(셋업), MINOR_STOP(짧은 정지), TOOL_CHANGE(공구 교체), HANDOVER(인수인계, 계획 정지), OFF(비근무). 작업 중이면 `wo_id` |
+| state | 설비 상태가 바뀜(상태가 같아도 작업지시가 바뀌면 다시 보냄) | `state`: RUN(가공), IDLE(대기), SETUP(셋업), MINOR_STOP(짧은 정지), TOOL_CHANGE(공구 교체), BREAKDOWN(고장 정지, 계획 외), HANDOVER(인수인계, 계획 정지), OFF(비근무). 작업 중이면 `wo_id`, 고장이면 `cause` |
 | wo_start | 작업지시 시작 | `wo_id`, `lot_id`, `seq` |
 | wo_done | 작업지시 완료(LOT 전체가 그 공정을 마침) | `wo_id`, `lot_id`, `seq`, `qty` |
 | part_done | 제품 한 개 가공 완료 | `wo_id`, `lot_id`, `piece`(LOT 안 번호), `product`, `cycle_min`. 검사(Q-01)면 `diameter`, `pass`도 |
 | tool_change | 공구 교체 | `wear`(교체 전 마모량) |
+| breakdown | 고장으로 멈춤 | `cause`: random(돌발) \| bearing(베어링 마모) \| cooling(냉각 이상) |
+| repaired | 수리 끝 | `cause`, `repair_min`(수리에 걸린 분) |
 
 ## customer_order
-고객 주문. 2일차에는 설정 파일의 임시 주문(매일 08:00), 3일차부터 ERP 주문.
+고객 주문(ERP). 매일 08:00 무작위 주문(시드로 재현), 제어 화면에서 추가한 주문. 결정 0014.
 
 | 열 | 형 | 설명 |
 |---|---|---|
-| order_id | text | 주문 ID (임시 주문: T<날짜>-<번호>) |
+| order_id | text | 주문 ID (ERP: O<날짜>-<번호>, 화면에서 추가: M<날짜>-<번호>) |
 | customer | text | 고객 |
 | product | text | 제품 코드 (A, B, C) |
 | qty | integer | 주문 수량(개) |
 | due_ts | timestamptz | 납기 |
 | created_ts | timestamptz | 주문 시각 |
-| source | text | 주문 출처: temp(임시 주문) |
+| source | text | 주문 출처: erp(매일 들어오는 주문) \| manual(제어 화면에서 추가) |
+| allocated | integer | 완제품 여유 재고에서 끌어 쓴 수량 |
+| shipped_ts | timestamptz | 출하 시각: 양품이 주문 수량만큼 모인 시각. NULL이면 아직 |
 
-## product_lot
-제품 LOT: 주문을 최대 50개로 고르게 나눈 묶음. LOT 하나가 공정 4개를 함께 거친다.
+## purchase_order
+환봉 발주. 입고되면 그 발주가 환봉 LOT이 된다. 재고 위치(재고 + 입고 예정 − 자재 대기)가 재주문점 아래로 떨어지면 발주한다.
+환봉 재고는 따로 적지 않고 `입고된 발주 수량 합 − 내준 LOT 수량 합`으로 계산한다.
 
 | 열 | 형 | 설명 |
 |---|---|---|
-| lot_id | text | 제품 LOT ID (<주문 ID>-L<번호>) |
+| po_id | text | 발주 ID = 환봉 LOT 번호 (PO-<자재 코드>-<번호>, 처음 재고는 0000) |
+| material | text | 환봉 종류 (`config`의 `materials`) |
+| qty | integer | 수량(개). 제품 1개 = 환봉 1개 |
+| ordered_ts | timestamptz | 발주 시각 |
+| due_ts | timestamptz | 입고 예정 = 발주 시각 + 리드타임 |
+| received_ts | timestamptz | 입고 시각. NULL이면 아직 |
+
+## product_lot
+제품 LOT: 만들 수량(주문 − 재고 사용 + 여유 수량 2%)을 최대 50개로 고르게 나눈 묶음. LOT 하나가 공정 4개를 함께 거친다.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| lot_id | text | 제품 LOT ID (주문 LOT: <주문 ID>-L<번호>, 보충 LOT: <주문 ID>-R<번호>) |
 | order_id | text | 어느 주문의 LOT인지 |
 | product | text | 제품 코드 |
-| qty | integer | LOT 수량(개) |
-| material_lot | text | 쓴 환봉 LOT 번호. 2일차에는 재고 제한 없는 가상 번호 |
+| qty | integer | LOT 수량(개). 여유 수량 포함 |
+| material_lot | text | 쓴 환봉 LOT 번호(발주 ID, 먼저 들어온 것부터). 자재를 내주기 전에는 NULL |
 | created_ts | timestamptz | 만든 시각 |
+| kind | text | order(주문 LOT) \| makeup(불량으로 모자란 수량을 채우는 보충 LOT) |
+| material | text | 환봉 종류 |
+| issued_ts | timestamptz | 자재를 내주고 작업지시를 만든 시각. NULL이면 자재 대기 |
 
 ## work_order
 작업지시: 제품 LOT 하나의 공정 하나를 설비 하나에서 한다. 진행 상황은 `machine_event`에서 계산한다.
@@ -84,8 +104,17 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 | 열 | 형 | 설명 |
 |---|---|---|
 | ts | timestamptz | 공장 시각 |
-| kind | text | `defect`(불량 발생과 원인) 또는 `tool_over_limit`(공구가 한계를 넘음) |
-| data | jsonb | defect: `{machine, lot_id, piece, cause: base\|tool_wear}`, tool_over_limit: `{machine, wear, life}` |
+| kind | text | 아래 표 |
+| data | jsonb | 아래 표 |
+
+| kind | 뜻 | data |
+|---|---|---|
+| defect | 불량 발생과 원인 | `{machine, lot_id, piece, cause: base\|tool_wear\|cooling}` |
+| tool_over_limit | 공구가 한계를 넘음 | `{machine, wear, life}` |
+| bearing_installed | 새 베어링을 달았고 그 수명 | `{machine, life_hours}` (가공 시간 기준) |
+| cooling_onset | 냉각 이상이 시작됨 | `{machine, rise_hours, injected}` |
+| breakdown | 고장과 실제 수리 시간 | `{machine, cause, repair_min}` |
+| inject | 제어 화면에서 넣은 고장·조짐 | `{machine, kind: breakdown\|bearing\|cooling}` |
 
 ## sim_clock
 시뮬레이터의 현재 공장 시각. 한 줄만 있다.

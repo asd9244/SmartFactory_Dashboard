@@ -6,7 +6,13 @@ import threading
 import time
 from typing import Callable
 
-from .core import Factory, WorkOrder
+from .core import Factory, FaultCommand, WorkOrder
+
+Command = WorkOrder | FaultCommand
+
+
+def apply(factory: Factory, item: Command) -> bool:
+    return factory.inject(item) if isinstance(item, FaultCommand) else factory.submit(item)
 
 
 class RealtimeRunner:
@@ -14,7 +20,7 @@ class RealtimeRunner:
 
     def __init__(self, factory: Factory, speed: float, options: list[float],
                  on_tick: Callable[[float, float], None] | None = None,
-                 on_submit: Callable[[float, WorkOrder], None] | None = None) -> None:
+                 on_submit: Callable[[float, Command], None] | None = None) -> None:
         self.factory = factory
         self.on_submit = on_submit
         self.options = sorted(float(o) for o in options)
@@ -22,21 +28,21 @@ class RealtimeRunner:
         self._lock = threading.Lock()
         self._speed = self._check(speed)
         self._rebase = True
-        self._inbox: queue.Queue[WorkOrder] = queue.Queue()
+        self._inbox: queue.Queue[Command] = queue.Queue()
 
-    def submit(self, wo: WorkOrder) -> None:
-        """다른 스레드(MQTT 수신)에서 불러도 된다. 다음 1분 경계에서 공장에 넣는다."""
-        self._inbox.put(wo)
+    def submit(self, item: Command) -> None:
+        """작업지시나 고장 명령. 다른 스레드(MQTT 수신)에서 불러도 된다. 다음 1분 경계에서 공장에 넣는다."""
+        self._inbox.put(item)
 
     def _drain(self) -> None:
         while True:
             try:
-                wo = self._inbox.get_nowait()
+                item = self._inbox.get_nowait()
             except queue.Empty:
                 return
-            self.factory.submit(wo)
+            apply(self.factory, item)
             if self.on_submit:
-                self.on_submit(self.factory.now, wo)
+                self.on_submit(self.factory.now, item)
 
     def _check(self, s: float) -> float:
         s = float(s)

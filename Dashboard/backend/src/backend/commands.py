@@ -13,11 +13,13 @@ log = logging.getLogger(__name__)
 class Commander(Protocol):
     def set_speed(self, speed: float) -> None: ...
     def send_work_order(self, machine_id: str, payload: dict) -> None: ...
+    def send_fault(self, payload: dict) -> None: ...
 
 
 class MqttCommander:
-    def __init__(self, host: str, port: int, speed_topic: str, workorder_topic) -> None:
+    def __init__(self, host: str, port: int, speed_topic: str, workorder_topic, fault_topic: str = "") -> None:
         self.speed_topic = speed_topic
+        self.fault_topic = fault_topic
         self.workorder_topic = workorder_topic   # 설비 ID -> 토픽
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="backend")
         self.client.connect_async(host, port, keepalive=30)  # 브로커가 늦게 떠도 알아서 다시 붙는다
@@ -37,6 +39,10 @@ class MqttCommander:
     def send_work_order(self, machine_id: str, payload: dict) -> None:
         """작업지시 하달: 설비의 명령 토픽으로 보낸다."""
         self._publish(self.workorder_topic(machine_id), payload)
+
+    def send_fault(self, payload: dict) -> None:
+        """제어 화면의 고장·조짐 명령."""
+        self._publish(self.fault_topic, payload)
 
     def close(self) -> None:
         self.client.loop_stop()

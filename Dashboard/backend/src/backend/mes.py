@@ -1,6 +1,7 @@
 """MES 계획: 주문 -> 제품 LOT -> 작업지시. 입출력 없음(실시간·과거 데이터 생성 양쪽에서 쓴다).
 
-2일차 배정 규칙(결정 0008): 먼저 들어온 LOT부터, 공정마다 가장 먼저 비는 설비에 맡긴다.
+배정 규칙(결정 0008): 먼저 들어온 LOT부터, 공정마다 가장 먼저 비는 설비에 맡긴다.
+설비가 언제 비는지는 납기 예측(predict.py)으로 구한다. 고장 난 설비는 수리가 끝날 예상 시각부터 빈다(결정 0016).
 5일차에 OR-Tools 스케줄러로 바꾼다.
 """
 from __future__ import annotations
@@ -29,8 +30,10 @@ class LotPlan:
     order_id: str
     product: str
     qty: int
-    material_lot: str
+    material_lot: str        # 쓴 환봉 LOT(발주 ID). 자재를 내주기 전에는 ""
     created_ts: datetime
+    kind: str = "order"      # order(주문 LOT) | makeup(불량 부족분 보충 LOT)
+    material: str = ""       # 환봉 종류
 
 
 @dataclass(frozen=True)
@@ -76,10 +79,12 @@ class Planner:
         lo, hi = cfg.raw["setup_min"]
         self.setup_est = (lo + hi) / 2   # 계획에는 셋업 시간 평균을 쓴다
 
-    def plan_lot(self, lot: LotPlan, now: datetime, loads: dict[str, MachineLoad]) -> list[WorkOrderPlan]:
-        """LOT 하나의 공정별 작업지시. loads는 배정 결과로 갱신된다."""
+    def plan_lot(self, lot: LotPlan, now: datetime, loads: dict[str, MachineLoad],
+                 ready_min: float | None = None) -> list[WorkOrderPlan]:
+        """LOT 하나의 공정별 작업지시. loads는 배정 결과로 갱신된다.
+        ready_min: 첫 공정을 시작할 수 있는 시각(분). 없으면 now(자재 대기 LOT 예측에서 입고 시각을 준다)."""
         cfg, cal = self.cfg, self.cal
-        ready = cfg.minutes_of(now)   # 이 LOT이 다음 공정을 시작할 수 있는 시각
+        ready = cfg.minutes_of(now) if ready_min is None else ready_min   # 이 LOT이 다음 공정을 시작할 수 있는 시각
         out = []
         for seq, process in enumerate(cfg.processes, 1):
             best = None
@@ -98,22 +103,3 @@ class Planner:
                                      cfg.factory_time(start), cfg.factory_time(end), now))
             ready = end
         return out
-
-
-def temp_orders_for_day(cfg: FactoryConfig, day: int) -> tuple[datetime, list[Order]]:
-    """day번째 날(0부터)의 임시 주문과 주문 시각."""
-    t = cfg.raw["temp_orders"]
-    h, m = map(int, t["release_time"].split(":"))
-    first = cfg.start_time.replace(hour=h, minute=m, second=0, microsecond=0)
-    release = first + timedelta(days=day)
-    due = release + timedelta(days=t["due_days"])
-    tag = release.strftime("%Y%m%d")
-    return release, [Order(f"T{tag}-{i + 1:02d}", o["customer"], o["product"], int(o["qty"]), due, release)
-                     for i, o in enumerate(t["daily"])]
-
-
-def lots_for_order(cfg: FactoryConfig, order: Order) -> list[LotPlan]:
-    sizes = split_qty(order.qty, cfg.raw["temp_orders"]["max_lot_size"])
-    material = f"RB-{order.order_id[1:]}"   # 2일차: 재고 제한 없는 가상 환봉 LOT(결정 0008)
-    return [LotPlan(f"{order.order_id}-L{k + 1}", order.order_id, order.product, q, material, order.created_ts)
-            for k, q in enumerate(sizes)]

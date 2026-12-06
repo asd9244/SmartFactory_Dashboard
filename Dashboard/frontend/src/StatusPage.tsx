@@ -1,5 +1,5 @@
 import { api, type Oee } from "./api";
-import { STATES, pct, stateInfo } from "./labels";
+import { CAUSE, STATES, pct, stateInfo } from "./labels";
 import { formatShort } from "./time";
 import { usePoll } from "./usePoll";
 
@@ -43,7 +43,11 @@ export function StatusPage() {
                 <tr key={m.id}>
                   <td><strong>{m.id}</strong> <span className="muted">{m.process}</span></td>
                   <td>
-                    <span className="state"><i style={{ background: st.color }} aria-hidden />{st.label}</span>
+                    <span className={`state${m.state === "BREAKDOWN" ? " alert" : ""}`}>
+                      <i style={{ background: st.color }} aria-hidden />
+                      {m.state === "BREAKDOWN" && <span aria-hidden>⚠</span>}{st.label}
+                      {m.cause && m.state === "BREAKDOWN" ? ` (${CAUSE[m.cause] ?? m.cause})` : ""}
+                    </span>
                     {m.since && <span className="muted small"> {formatShort(m.since)}부터</span>}
                   </td>
                   <td className="mono">{m.wo_id ?? "—"}</td>

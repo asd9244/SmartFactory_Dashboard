@@ -11,7 +11,7 @@ import time
 from . import config
 from .core import Factory
 from .journal import Journal, config_fingerprint, replay
-from .mqtt_io import MqttSink, make_client, parse_workorder, start, speed_cmd_topic, workorder_cmd_topic
+from .mqtt_io import MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, start, speed_cmd_topic, workorder_cmd_topic
 from .runner import RealtimeRunner
 
 log = logging.getLogger("simulator")
@@ -25,7 +25,6 @@ def main() -> None:
     # 붙는 것(start)은 수신 함수를 단 뒤에 한다
     client = make_client("simulator", clean_session=not state_dir)
     sink = MqttSink(client, cfg)
-    factory = Factory(cfg, sink)
     speed = float(os.environ.get("SIM_SPEED") or cfg.speed_default)
 
     journal = None
@@ -38,13 +37,15 @@ def main() -> None:
             if r.fingerprint != fp:
                 log.warning("설정 파일이 처음 켰을 때와 다릅니다. 이어 돌린 결과가 전과 어긋날 수 있습니다. "
                             "처음부터 다시 하려면 docker compose down -v")
-            sink.mute_before = r.resume_t
-            t0 = time.monotonic()
-            n = replay(factory, r)
-            log.info("이어 돌리기: 작업지시 %d건을 다시 넣어 %s까지 복원 (%.1f초)",
-                     n, cfg.factory_time(factory.now).isoformat(), time.monotonic() - t0)
+            sink.mute_before = r.resume_t   # 공장을 만들 때 나오는 기록(0분)부터 막아야 한다
             if r.speed is not None and r.speed in cfg.speed_options:
                 speed = r.speed
+    factory = Factory(cfg, sink)
+    if journal and not journal.restored.is_new:
+        t0 = time.monotonic()
+        n = replay(factory, journal.restored)
+        log.info("이어 돌리기: 입력 %d건을 다시 넣어 %s까지 복원 (%.1f초)",
+                 n, cfg.factory_time(factory.now).isoformat(), time.monotonic() - t0)
 
     clock_every = cfg.clock_interval_min
 
@@ -57,8 +58,8 @@ def main() -> None:
     runner = RealtimeRunner(factory, speed, cfg.speed_options, on_tick=on_tick,
                             on_submit=journal.submitted if journal else None)
     if journal:
-        for wo in journal.restored.pending:  # 받았지만 넣기 전에 꺼진 작업지시
-            runner.submit(wo)
+        for item in journal.restored.pending:  # 받았지만 넣기 전에 꺼진 작업지시·고장 명령
+            runner.submit(item)
 
     def on_cmd(_c, _u, msg):
         try:
@@ -79,8 +80,19 @@ def main() -> None:
             log.warning("잘못된 작업지시 %r: %s", msg.payload[:200], e)
 
     client.message_callback_add(speed_cmd_topic(cfg), on_cmd)
+    def on_fault(_c, _u, msg):
+        try:
+            cmd = parse_fault(msg.payload)
+            if journal:
+                journal.received(cmd)
+            runner.submit(cmd)
+            log.info("고장 명령: %s %s", cmd.machine, cmd.kind)
+        except (ValueError, KeyError, TypeError) as e:
+            log.warning("잘못된 고장 명령 %r: %s", msg.payload[:200], e)
+
     client.message_callback_add(workorder_cmd_topic(cfg), on_workorder)
-    subs = [(speed_cmd_topic(cfg), 1), (workorder_cmd_topic(cfg), 1)]
+    client.message_callback_add(fault_cmd_topic(cfg), on_fault)
+    subs = [(speed_cmd_topic(cfg), 1), (workorder_cmd_topic(cfg), 1), (fault_cmd_topic(cfg), 1)]
     client.on_connect = lambda c, *_: c.subscribe(subs)  # 브로커가 재시작돼 다시 붙어도 구독을 되살린다
     start(client, os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")))
 

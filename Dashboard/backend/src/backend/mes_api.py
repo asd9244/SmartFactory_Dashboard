@@ -85,6 +85,7 @@ class MachineStatus(BaseModel):
     id: str
     process: str
     state: str | None
+    cause: str | None = None     # 고장 원인 (state가 BREAKDOWN일 때)
     since: datetime | None
     wo_id: str | None
     open_work_orders: int
@@ -157,13 +158,17 @@ def lot_trace(request: Request, lot_id: str, r=Depends(get_repo), cfg=Depends(ge
 
 @router.get("/machines/status", response_model=list[MachineStatus])
 def machine_status(request: Request, r=Depends(get_repo), cfg=Depends(get_cfg)):
-    tz = _tz(request)
+    return machine_status_list(r, cfg, _tz(request))
+
+
+def machine_status_list(r, cfg: FactoryConfig, tz: ZoneInfo) -> list[MachineStatus]:
     states = {s["machine_id"]: s for s in r.machine_states()}
     open_wos = r.open_work_orders()
     out = []
     for m in cfg.machines:
         s = states.get(m.id, {})
-        out.append(MachineStatus(id=m.id, process=m.process, state=s.get("state"), since=_local(s.get("ts"), tz),
+        out.append(MachineStatus(id=m.id, process=m.process, state=s.get("state"), cause=s.get("cause"),
+                                 since=_local(s.get("ts"), tz),
                                  wo_id=s.get("wo_id"), open_work_orders=open_wos.get(m.id, 0)))
     return out
 

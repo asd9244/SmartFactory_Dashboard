@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from backend.mes import LotPlan, MachineLoad, Planner, lots_for_order, split_qty, temp_orders_for_day
+from backend.mes import LotPlan, MachineLoad, Planner, split_qty
 from simulator import config
 
 CFG = config.load()
@@ -15,19 +15,10 @@ def test_split_qty(qty, expected):
     assert sum(split_qty(qty, 50)) == qty
 
 
-def test_temp_orders_for_day():
-    release, orders = temp_orders_for_day(CFG, 1)
-    assert release == datetime.fromisoformat("2026-12-02T08:00:00+09:00")
-    assert [(o.order_id, o.product, o.qty) for o in orders] == [
-        ("T20261202-01", "A", 60), ("T20261202-02", "B", 50), ("T20261202-03", "C", 40)]
-    assert all(o.due_ts == release + timedelta(days=3) for o in orders)
-
-
-def test_lots_for_order():
-    _, orders = temp_orders_for_day(CFG, 0)
-    lots = lots_for_order(CFG, orders[0])
-    assert [(lt.lot_id, lt.qty) for lt in lots] == [("T20261201-01-L1", 30), ("T20261201-01-L2", 30)]
-    assert lots[0].material_lot == "RB-20261201-01"
+def test_ready_time_delays_first_step():
+    later = T0 + timedelta(hours=5)
+    wos = Planner(CFG).plan_lot(lot("L1", "A", 10), T0, {}, ready_min=CFG.minutes_of(later))
+    assert wos[0].planned_start == later
 
 
 def lot(lot_id, product, qty):

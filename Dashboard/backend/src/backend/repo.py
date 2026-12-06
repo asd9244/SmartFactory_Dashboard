@@ -7,6 +7,7 @@ from typing import Any
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from .erp import OrderGoods
 from .mes import LotPlan, Order, WorkOrderPlan
 
 # 작업지시 하나의 진행 상황: machine_event에서 계산한다(표에 따로 적지 않아서 어긋날 일이 없다)
@@ -54,27 +55,128 @@ class PgRepo:
     def ping(self) -> bool:
         return self._one("SELECT 1 AS ok") == {"ok": 1}
 
-    # ---- MES 쓰기 ----
+    # ---- ERP·MES 쓰기 ----
     def order_exists(self, order_id: str) -> bool:
         return self._one("SELECT 1 AS x FROM customer_order WHERE order_id = %s", (order_id,)) is not None
 
-    def machine_loads(self) -> dict[str, tuple[datetime, str]]:
-        """설비마다 계획상 마지막 작업지시가 끝나는 시각과 그 제품. 다음 배정의 출발점."""
-        rows = self._all("SELECT DISTINCT ON (machine_id) machine_id, planned_end, product FROM work_order "
-                         "ORDER BY machine_id, planned_end DESC")
-        return {r["machine_id"]: (r["planned_end"], r["product"]) for r in rows}
+    def count_orders_like(self, prefix: str) -> int:
+        return self._one("SELECT count(*) AS n FROM customer_order WHERE order_id LIKE %s", (prefix + "%",))["n"]
 
-    def insert_plan(self, orders: list[Order], lots: list[LotPlan], wos: list[WorkOrderPlan]) -> None:
-        """주문·LOT·작업지시를 한 번에(트랜잭션) 저장한다. 중간에 실패하면 아무것도 남지 않는다."""
+    def insert_orders(self, orders: list[tuple[Order, int, str]], lots: list[LotPlan],
+                      shipped: dict[str, datetime] | None = None) -> None:
+        """주문(주문, 재고에서 끌어 쓴 수량, 출처)과 그 LOT(자재 대기 상태)을 한 번에 저장한다."""
+        shipped = shipped or {}
         with self.pool.connection() as conn, conn.transaction():
             conn.cursor().executemany(
-                "INSERT INTO customer_order (order_id, customer, product, qty, due_ts, created_ts) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                [(o.order_id, o.customer, o.product, o.qty, o.due_ts, o.created_ts) for o in orders])
+                "INSERT INTO customer_order (order_id, customer, product, qty, due_ts, created_ts, source, allocated, "
+                "shipped_ts) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(o.order_id, o.customer, o.product, o.qty, o.due_ts, o.created_ts, src, alloc, shipped.get(o.order_id))
+                 for o, alloc, src in orders])
+            self._insert_lots(conn, lots)
+
+    @staticmethod
+    def _insert_lots(conn, lots: list[LotPlan]) -> None:
+        if lots:
             conn.cursor().executemany(
-                "INSERT INTO product_lot (lot_id, order_id, product, qty, material_lot, created_ts) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                [(lt.lot_id, lt.order_id, lt.product, lt.qty, lt.material_lot, lt.created_ts) for lt in lots])
+                "INSERT INTO product_lot (lot_id, order_id, product, qty, created_ts, kind, material) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(lt.lot_id, lt.order_id, lt.product, lt.qty, lt.created_ts, lt.kind, lt.material) for lt in lots])
+
+    def insert_lots(self, lots: list[LotPlan]) -> None:
+        with self.pool.connection() as conn, conn.transaction():
+            self._insert_lots(conn, lots)
+
+    def lot_count(self, order_id: str, kind: str) -> int:
+        return self._one("SELECT count(*) AS n FROM product_lot WHERE order_id = %s AND kind = %s",
+                         (order_id, kind))["n"]
+
+    def order_goods(self) -> list[OrderGoods]:
+        """모든 주문의 수량 현황(출하한 주문도: 남은 양품이 여유 재고가 된다). 먼저 들어온 주문부터."""
+        rows = self._all("""
+SELECT o.order_id, o.product, o.qty, o.allocated, o.shipped_ts IS NOT NULL AS shipped,
+       coalesce(sum(i.good), 0)::int AS good,
+       coalesce(bool_and(coalesce(i.inspected, 0) >= l.qty), false) AS all_inspected
+FROM customer_order o
+LEFT JOIN product_lot l USING (order_id)
+LEFT JOIN (SELECT lot_id, count(*) AS inspected, count(*) FILTER (WHERE (data->>'pass')::boolean) AS good
+           FROM machine_event WHERE event_type = 'part_done' AND data ? 'pass' GROUP BY lot_id) i USING (lot_id)
+GROUP BY o.order_id ORDER BY o.created_ts, o.order_id""")
+        return [OrderGoods(r["order_id"], r["product"], r["qty"], r["allocated"], r["good"], r["all_inspected"],
+                           r["shipped"]) for r in rows]
+
+    def nth_pass_ts(self, order_id: str, n: int) -> datetime | None:
+        """이 주문 LOT에서 n번째로 합격한 제품의 검사 시각(출하 시각 계산용)."""
+        r = self._one("""
+SELECT e.ts FROM machine_event e JOIN product_lot l ON l.lot_id = e.lot_id
+WHERE l.order_id = %s AND e.event_type = 'part_done' AND (e.data->>'pass')::boolean
+ORDER BY e.ts OFFSET %s LIMIT 1""", (order_id, n - 1))
+        return r["ts"] if r else None
+
+    def ship(self, order_id: str, ts: datetime) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE customer_order SET shipped_ts = %s WHERE order_id = %s AND shipped_ts IS NULL",
+                         (ts, order_id))
+
+    def allocate(self, order_id: str, add: int) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE customer_order SET allocated = allocated + %s WHERE order_id = %s", (add, order_id))
+
+    # 자재
+    def ensure_purchase(self, po_id: str, material: str, qty: int, ordered: datetime, due: datetime,
+                        received: datetime | None = None) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("INSERT INTO purchase_order (po_id, material, qty, ordered_ts, due_ts, received_ts) "
+                         "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (po_id) DO NOTHING",
+                         (po_id, material, qty, ordered, due, received))
+
+    def count_purchases(self, material: str) -> int:
+        return self._one("SELECT count(*) AS n FROM purchase_order WHERE material = %s", (material,))["n"]
+
+    def receive_due(self, now: datetime) -> int:
+        """입고 예정 시각이 지난 발주를 입고 처리한다(입고 시각 = 예정 시각)."""
+        with self.pool.connection() as conn:
+            return conn.execute("UPDATE purchase_order SET received_ts = due_ts "
+                                "WHERE received_ts IS NULL AND due_ts <= %s", (now,)).rowcount
+
+    def material_status(self) -> dict[str, dict]:
+        """자재별 재고(입고 - 내준 것), 입고 예정, 자재 대기 LOT 수량."""
+        out: dict[str, dict] = {}
+        for r in self._all("SELECT material, coalesce(sum(qty) FILTER (WHERE received_ts IS NOT NULL), 0)::int AS received, "
+                           "coalesce(sum(qty) FILTER (WHERE received_ts IS NULL), 0)::int AS on_order "
+                           "FROM purchase_order GROUP BY material"):
+            out[r["material"]] = {"received": r["received"], "on_order": r["on_order"], "issued": 0, "waiting": 0,
+                                  "incoming": []}
+        for r in self._all("SELECT material, coalesce(sum(qty) FILTER (WHERE issued_ts IS NOT NULL), 0)::int AS issued, "
+                           "coalesce(sum(qty) FILTER (WHERE issued_ts IS NULL), 0)::int AS waiting "
+                           "FROM product_lot GROUP BY material"):
+            d = out.setdefault(r["material"], {"received": 0, "on_order": 0, "incoming": []})
+            d["issued"], d["waiting"] = r["issued"], r["waiting"]
+        for r in self._all("SELECT material, due_ts, qty FROM purchase_order WHERE received_ts IS NULL ORDER BY due_ts"):
+            out[r["material"]]["incoming"].append((r["due_ts"], r["qty"]))
+        for d in out.values():
+            d.setdefault("issued", 0)
+            d.setdefault("waiting", 0)
+            d["stock"] = d["received"] - d["issued"]
+        return out
+
+    def receipts(self, material: str) -> list[tuple[str, int]]:
+        return [(r["po_id"], r["qty"]) for r in self._all(
+            "SELECT po_id, qty FROM purchase_order WHERE material = %s AND received_ts IS NOT NULL "
+            "ORDER BY received_ts, po_id", (material,))]
+
+    def purchases(self, limit: int) -> list[dict]:
+        return self._all("SELECT * FROM purchase_order ORDER BY ordered_ts DESC, po_id DESC LIMIT %s", (limit,))
+
+    def waiting_lots(self) -> list[LotPlan]:
+        rows = self._all("SELECT * FROM product_lot WHERE issued_ts IS NULL ORDER BY created_ts, lot_id")
+        return [LotPlan(r["lot_id"], r["order_id"], r["product"], r["qty"], "", r["created_ts"], r["kind"],
+                        r["material"]) for r in rows]
+
+    def issue(self, lot_id: str, material_lot: str, ts: datetime, wos: list[WorkOrderPlan]) -> None:
+        """자재를 내주고 작업지시를 만든다(한 번에)."""
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("UPDATE product_lot SET issued_ts = %s, material_lot = %s WHERE lot_id = %s",
+                         (ts, material_lot, lot_id))
             conn.cursor().executemany(
                 "INSERT INTO work_order (wo_id, lot_id, seq, process, machine_id, product, qty, planned_start, "
                 "planned_end, created_ts) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -129,7 +231,8 @@ LEFT JOIN LATERAL (
 
     def machine_states(self) -> list[dict]:
         return self._all(
-            "SELECT DISTINCT ON (machine_id) machine_id, ts, data->>'state' AS state, data->>'wo_id' AS wo_id "
+            "SELECT DISTINCT ON (machine_id) machine_id, ts, data->>'state' AS state, data->>'wo_id' AS wo_id, "
+            "data->>'cause' AS cause "
             "FROM machine_event WHERE event_type = 'state' ORDER BY machine_id, ts DESC")
 
     def open_work_orders(self) -> dict[str, int]:
@@ -138,6 +241,101 @@ LEFT JOIN LATERAL (
             "SELECT w.machine_id, count(*) AS n FROM work_order w WHERE NOT EXISTS ("
             "SELECT 1 FROM machine_event e WHERE e.wo_id = w.wo_id AND e.event_type = 'wo_done') GROUP BY 1")
         return {r["machine_id"]: r["n"] for r in rows}
+
+    # ---- 납기 예측 재료 ----
+    def machines_now(self) -> list[dict]:
+        """설비별 마지막 상태(시작 시각, 고장 원인)와 마지막으로 시작한 작업지시의 제품."""
+        return self._all("""
+SELECT s.machine_id, s.ts, s.state, s.cause, p.product
+FROM (SELECT DISTINCT ON (machine_id) machine_id, ts, data->>'state' AS state, data->>'cause' AS cause
+      FROM machine_event WHERE event_type = 'state' ORDER BY machine_id, ts DESC) s
+LEFT JOIN (SELECT DISTINCT ON (e.machine_id) e.machine_id, w.product FROM machine_event e
+           JOIN work_order w ON w.wo_id = e.wo_id WHERE e.event_type = 'wo_start'
+           ORDER BY e.machine_id, e.ts DESC) p USING (machine_id)""")
+
+    def open_wos(self) -> list[dict]:
+        """끝나지 않은 작업지시(하달 순서대로)와 진행, 앞 공정이 끝난 시각."""
+        return self._all("""
+SELECT w.wo_id, w.lot_id, w.seq, w.machine_id, w.product, w.qty, l.issued_ts,
+       ev.produced, ev.started, prev.done_ts AS prev_done
+FROM work_order w JOIN product_lot l USING (lot_id)
+LEFT JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE e.event_type = 'part_done') AS produced,
+         coalesce(bool_or(e.event_type = 'wo_start'), false) AS started,
+         coalesce(bool_or(e.event_type = 'wo_done'), false) AS done
+  FROM machine_event e WHERE e.wo_id = w.wo_id) ev ON true
+LEFT JOIN LATERAL (
+  SELECT min(e.ts) AS done_ts FROM machine_event e
+  WHERE e.wo_id = w.lot_id || '-' || (w.seq - 1) AND e.event_type = 'wo_done') prev ON true
+WHERE NOT ev.done
+ORDER BY w.created_ts, w.lot_id, w.seq""")
+
+    def open_order_lots(self) -> list[dict]:
+        """출하 전 주문의 LOT: 자재를 내줬는지, 검사를 모두 마쳤는지와 그 시각."""
+        return self._all("""
+SELECT l.lot_id, l.order_id, l.product, l.qty, l.material, l.issued_ts, l.created_ts,
+       coalesce(i.inspected, 0) AS inspected, i.last_ts
+FROM product_lot l JOIN customer_order o USING (order_id)
+LEFT JOIN (SELECT lot_id, count(*) AS inspected, max(ts) AS last_ts FROM machine_event
+           WHERE event_type = 'part_done' AND data ? 'pass' GROUP BY lot_id) i USING (lot_id)
+WHERE o.shipped_ts IS NULL ORDER BY l.created_ts, l.lot_id""")
+
+    # ---- ERP 화면 ----
+    def orders(self, limit: int) -> list[dict]:
+        return self._all("""
+SELECT o.*, coalesce(g.good, 0)::int AS good, coalesce(g.inspected, 0)::int AS inspected,
+       coalesce(g.make_qty, 0)::int AS make_qty,
+       coalesce(g.lots, 0) AS lots, coalesce(g.waiting_lots, 0) AS waiting_lots
+FROM customer_order o
+LEFT JOIN (
+  SELECT l.order_id, sum(l.qty) AS make_qty, count(*) AS lots, count(*) FILTER (WHERE l.issued_ts IS NULL) AS waiting_lots,
+         sum(i.good) AS good, sum(i.inspected) AS inspected
+  FROM product_lot l
+  LEFT JOIN (SELECT lot_id, count(*) AS inspected, count(*) FILTER (WHERE (data->>'pass')::boolean) AS good
+             FROM machine_event WHERE event_type = 'part_done' AND data ? 'pass' GROUP BY lot_id) i USING (lot_id)
+  GROUP BY l.order_id) g USING (order_id)
+ORDER BY o.created_ts DESC, o.order_id DESC LIMIT %s""", (limit,))
+
+    def kpi_counts(self, t0: datetime, t1: datetime, last_seq: int) -> dict:
+        """(t0, t1] 동안: 계획상 검사가 끝나야 하는 수량, 검사한 수, 합격 수, 출하 주문 수와 납기 안 출하 수."""
+        plan = self._one("SELECT coalesce(sum(qty), 0)::int AS n FROM work_order WHERE seq = %s AND planned_end > %s "
+                         "AND planned_end <= %s", (last_seq, t0, t1))["n"]
+        q = self._one("SELECT count(*) AS inspected, count(*) FILTER (WHERE (data->>'pass')::boolean) AS good "
+                      "FROM machine_event WHERE event_type = 'part_done' AND data ? 'pass' AND ts > %s AND ts <= %s",
+                      (t0, t1))
+        s = self._one("SELECT count(*) AS shipped, count(*) FILTER (WHERE shipped_ts <= due_ts) AS on_time "
+                      "FROM customer_order WHERE shipped_ts > %s AND shipped_ts <= %s", (t0, t1))
+        return {"planned": plan, **q, **s}
+
+    def lot_costs(self, t0: datetime, t1: datetime) -> list[dict]:
+        """(t0, t1]에 검사를 모두 마친 LOT마다 설비별 가공·셋업 시간(분)과 합격 수.
+        가공 시간 = 제품마다 가공한 시간(cycle_min)의 합, 셋업 시간 = 그 작업지시의 SETUP 상태 구간."""
+        return self._all("""
+WITH done AS (
+  SELECT l.lot_id, l.product, l.qty, l.material,
+         count(*) FILTER (WHERE (e.data->>'pass')::boolean) AS good, max(e.ts) AS finished
+  FROM product_lot l JOIN machine_event e ON e.lot_id = l.lot_id AND e.event_type = 'part_done' AND e.data ? 'pass'
+  GROUP BY l.lot_id HAVING count(*) >= l.qty AND max(e.ts) > %s AND max(e.ts) <= %s),
+run AS (
+  SELECT e.lot_id, e.machine_id, sum((e.data->>'cycle_min')::float) AS minutes
+  FROM machine_event e JOIN done USING (lot_id) WHERE e.event_type = 'part_done' GROUP BY 1, 2),
+seg AS (
+  SELECT machine_id, data->>'state' AS state, data->>'wo_id' AS wo_id, ts,
+         lead(ts) OVER (PARTITION BY machine_id ORDER BY ts) AS next_ts
+  FROM machine_event WHERE event_type = 'state'
+    AND ts >= (SELECT min(created_ts) FROM product_lot WHERE lot_id IN (SELECT lot_id FROM done))),
+setup AS (
+  SELECT w.lot_id, seg.machine_id, sum(extract(epoch FROM seg.next_ts - seg.ts)) / 60 AS minutes
+  FROM seg JOIN work_order w ON w.wo_id = seg.wo_id JOIN done USING (lot_id)
+  WHERE seg.state = 'SETUP' AND seg.next_ts IS NOT NULL GROUP BY 1, 2)
+SELECT done.lot_id, done.product, done.qty, done.material, done.good, done.finished,
+       coalesce((SELECT jsonb_object_agg(machine_id, minutes) FROM run WHERE run.lot_id = done.lot_id), '{}') AS run_min,
+       coalesce((SELECT jsonb_object_agg(machine_id, minutes) FROM setup WHERE setup.lot_id = done.lot_id), '{}') AS setup_min
+FROM done ORDER BY done.finished""", (t0, t1))
+
+    def recent_breakdowns(self, since: datetime) -> list[dict]:
+        return self._all("SELECT ts, machine_id, event_type, data FROM machine_event "
+                         "WHERE event_type IN ('breakdown', 'repaired') AND ts > %s ORDER BY ts DESC", (since,))
 
     # ---- OEE 재료 ----
     def state_changes(self, t0: datetime, t1: datetime) -> tuple[dict[str, str], list[dict]]:

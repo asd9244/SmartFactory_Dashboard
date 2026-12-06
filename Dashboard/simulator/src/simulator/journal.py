@@ -5,7 +5,7 @@
 
 파일 (state_dir 안):
 - run.json      실행 ID, 시드, 설정 지문. 처음 켤 때 한 번 쓴다
-- journal.jsonl 한 줄에 하나. recv(작업지시 받음), sub(공장에 넣음, 공장 시각 t), speed(배속 바뀜)
+- journal.jsonl 한 줄에 하나. recv(작업지시·고장 명령 받음), sub(공장에 넣음, 공장 시각 t), speed(배속 바뀜)
 - clock.json    마지막으로 발행을 마친 공장 시각. 1분마다 덮어쓴다
 """
 from __future__ import annotations
@@ -18,7 +18,13 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .core import WorkOrder
+from .core import FaultCommand, WorkOrder
+
+Command = WorkOrder | FaultCommand
+
+
+def _key(item: Command) -> str:
+    return item.cmd_id if isinstance(item, FaultCommand) else item.wo_id
 
 
 def config_fingerprint(raw: dict) -> str:
@@ -31,8 +37,8 @@ class Restored:
     run_id: str
     fingerprint: str
     resume_t: float = 0.0                                              # 여기까지는 이미 발행했다
-    submits: list[tuple[float, WorkOrder]] = field(default_factory=list)  # 넣은 순서대로
-    pending: list[WorkOrder] = field(default_factory=list)            # 받았지만 공장에 넣기 전에 꺼진 것
+    submits: list[tuple[float, Command]] = field(default_factory=list)  # 넣은 순서대로
+    pending: list[Command] = field(default_factory=list)              # 받았지만 공장에 넣기 전에 꺼진 것
     speed: float | None = None
 
     @property
@@ -59,7 +65,7 @@ class Journal:
         clock = self.dir / "clock.json"
         if clock.exists():
             r.resume_t = float(json.loads(clock.read_text(encoding="utf-8"))["t"])
-        received: dict[str, WorkOrder] = {}
+        received: dict[str, Command] = {}
         submitted: set[str] = set()
         path = self.dir / "journal.jsonl"
         if path.exists():
@@ -69,13 +75,14 @@ class Journal:
                 except json.JSONDecodeError:
                     continue  # 꺼지는 순간 반쯤 쓴 마지막 줄
                 if d["k"] == "recv":
-                    received.setdefault(d["wo"]["wo_id"], WorkOrder(**d["wo"]))
-                elif d["k"] == "sub" and d["wo_id"] in received and d["wo_id"] not in submitted:
-                    submitted.add(d["wo_id"])
-                    r.submits.append((float(d["t"]), received[d["wo_id"]]))
+                    item = FaultCommand(**d["fault"]) if "fault" in d else WorkOrder(**d["wo"])
+                    received.setdefault(_key(item), item)
+                elif d["k"] == "sub" and d["id"] in received and d["id"] not in submitted:
+                    submitted.add(d["id"])
+                    r.submits.append((float(d["t"]), received[d["id"]]))
                 elif d["k"] == "speed":
                     r.speed = float(d["s"])
-        r.pending = [wo for wid, wo in received.items() if wid not in submitted]
+        r.pending = [item for key, item in received.items() if key not in submitted]
         return r
 
     def _append(self, d: dict) -> None:
@@ -83,12 +90,13 @@ class Journal:
             self._f.write(json.dumps(d, ensure_ascii=False) + "\n")
             self._f.flush()
 
-    def received(self, wo: WorkOrder) -> None:
+    def received(self, item: Command) -> None:
         """MQTT로 받자마자 적는다. 적고 나서 수신 확인이 나가므로, 꺼져도 잃지 않는다."""
-        self._append({"k": "recv", "wo": asdict(wo)})
+        kind = "fault" if isinstance(item, FaultCommand) else "wo"
+        self._append({"k": "recv", kind: asdict(item)})
 
-    def submitted(self, t: float, wo: WorkOrder) -> None:
-        self._append({"k": "sub", "t": t, "wo_id": wo.wo_id})
+    def submitted(self, t: float, item: Command) -> None:
+        self._append({"k": "sub", "t": t, "id": _key(item)})
 
     def speed(self, s: float) -> None:
         self._append({"k": "speed", "s": s})
@@ -107,10 +115,11 @@ def _atomic_write(path: Path, d: dict) -> None:
 
 
 def replay(factory, restored: Restored) -> int:
-    """기록대로 작업지시를 같은 공장 시각에 다시 넣으며 resume_t까지 빠르게 돌린다. 넣은 수를 돌려준다.
+    """기록대로 작업지시·고장 명령을 같은 공장 시각에 다시 넣으며 resume_t까지 빠르게 돌린다. 넣은 수를 돌려준다.
     발행을 막는 것은 부르는 쪽 몫이다(MqttSink.mute_before)."""
-    for t, wo in restored.submits:
+    from .runner import apply
+    for t, item in restored.submits:
         factory.run_until(t)
-        factory.submit(wo)
+        apply(factory, item)
     factory.run_until(restored.resume_t)
     return len(restored.submits)

@@ -6,6 +6,7 @@ export const STATES: { key: string; label: string; color: string }[] = [
   { key: "SETUP", label: "셋업", color: "var(--st-setup)" },
   { key: "MINOR_STOP", label: "짧은 정지", color: "var(--st-minor)" },
   { key: "TOOL_CHANGE", label: "공구 교체", color: "var(--st-tool)" },
+  { key: "BREAKDOWN", label: "고장", color: "var(--st-down)" },
   { key: "IDLE", label: "대기", color: "var(--st-idle)" },
   { key: "HANDOVER", label: "인수인계", color: "var(--st-handover)" },
   { key: "OFF", label: "비근무", color: "var(--st-handover)" },
@@ -17,6 +18,16 @@ export const WO_STATUS: Record<string, string> = {
   PLANNED: "하달 전", WAITING: "대기", RUNNING: "진행 중", DONE: "완료",
 };
 export const LOT_STATUS: Record<string, string> = { WAITING: "시작 전", RUNNING: "진행 중", DONE: "완료" };
+
+export const CAUSE: Record<string, string> = { random: "돌발 고장", bearing: "베어링 고장", cooling: "냉각 이상" };
+export const FAULT_KINDS: { key: string; label: string; process?: string; help: string }[] = [
+  { key: "breakdown", label: "돌발 고장 발생", help: "지금 바로 멈추고 1~3시간 수리합니다." },
+  { key: "bearing", label: "베어링 마모 빠르게 시작", process: "밀링",
+    help: "진동이 점점 커지다가 가공 8시간 뒤 고장 납니다(수리 4~8시간)." },
+  { key: "cooling", label: "냉각 이상 시작", process: "연마",
+    help: "냉각수 온도가 오르고 불량이 늘다가 가공 6시간 뒤 멈춥니다(정비 1시간)." },
+];
+export const ORDER_STATUS: Record<string, string> = { WAIT_MATERIAL: "자재 대기", IN_PROGRESS: "생산 중", SHIPPED: "출하" };
 
 export const pct = (v: number | null | undefined, digits = 1) =>
   v === null || v === undefined ? "—" : `${(v * 100).toFixed(digits)}%`;

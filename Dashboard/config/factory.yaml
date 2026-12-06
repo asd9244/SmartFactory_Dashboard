@@ -85,13 +85,48 @@ machines:
   - {id: G-01, process: 연마}
   - {id: Q-01, process: 검사}
 
-# 2일차 임시 주문(3일차에 ERP 주문으로 바꾼다). 매일 release_time에 아래 주문을 낸다.
-# 하루 연마 부하: 5x60 + 7x50 + 9x40 = 1010분 + 셋업 -> 연마 가동률 약 80%
-temp_orders:
+# 고장 (결정 0015). 조짐과 고장 주기는 "가공 시간" 기준이다: 마모는 가공 중에만 진행한다.
+# 3일차에는 사후보전만 한다(고장 나면 고친다). 보전 정책 비교는 4일차.
+faults:
+  random:                   # 돌발 고장: 전 설비, 조짐 없음
+    mtbf_hours: 500         # 가공 시간 기준 평균 간격(지수분포). 연마 약 1달, 검사 약 5달에 1번
+    repair_hours: [1, 3]    # 수리 시간(균등 분포)
+  bearing:                  # 베어링 마모: 밀링. 진동이 점점 빠르게 커지다가 고장
+    processes: [밀링]
+    life_hours: {mean: 150, sd: 40, min: 30}   # 가공 시간 기준 수명. 밀링 1대당 약 2주에 1번
+    repair_hours: [4, 8]
+    curve: 4                # 진동이 끝으로 갈수록 빠르게 커지는 정도. 수명의 50%에서 최종 증가량의 12%, 80%에서 39%
+    sensor_gain: {vibration_rms: 2.0}   # 고장 직전 진동 증가량(mm/s)
+  cooling:                  # 냉각 이상: 연마. 냉각수 온도가 서서히 오르다가 정지
+    processes: [연마]
+    onset_hours: 200        # 가공 시간 기준 평균 발생 간격(지수분포). 약 12일에 1번
+    rise_hours: [6, 48]     # 시작부터 정지까지 가공 시간
+    temp_rise: 12           # 정지할 때까지 냉각수 온도 상승(°C)
+    defect_from: 0.5        # 상승이 이만큼(비율) 진행되면
+    defect_rate: 0.10       #   불량 확률 추가
+    repair_hours: [1, 1]    # 냉각 장치 정비 1시간
+  inject:                   # 제어 화면 버튼으로 조짐을 넣을 때
+    bearing_hours: 8        # "베어링 마모 빠르게 시작": 남은 수명을 가공 8시간으로
+    cooling_hours: 6        # "냉각 이상 시작": 가공 6시간 뒤 정지
+
+# ERP 주문 (결정 0014). 매일 release_time에 무작위 주문을 낸다. 시드가 같으면 같은 주문
+orders:
   release_time: "08:00"
-  due_days: 3             # 납기 = 주문일 + 3일
-  max_lot_size: 50        # 주문을 최대 50개 묶음(LOT)으로 고르게 나눈다
-  daily:
-    - {customer: 고객사1, product: A, qty: 60}
-    - {customer: 고객사2, product: B, qty: 50}
-    - {customer: 고객사3, product: C, qty: 40}
+  per_day: [2, 4]           # 하루 주문 건수(균등)
+  qty: [30, 70]             # 건당 수량(균등)
+  due_days: [2, 3]          # 납기 = 주문일 + 이 일수(균등). 고장 없으면 납기 준수율 99~100%
+  customers: [고객사1, 고객사2, 고객사3]
+  products: [A, B, C]       # 같은 확률
+  max_lot_size: 50          # 주문을 최대 50개 묶음(LOT)으로 고르게 나눈다
+  overage: 0.02             # 여유 수량: 모자랄 수량의 2%를 더 만든다(올림). 결정 0017
+
+# 자재: 제품 1개 = 환봉 1개. 재주문점 방식: 재고 위치(재고 + 입고 예정 - 자재 대기 LOT 수량)가
+# 재주문점 아래면 order_qty만큼 발주하고 lead_days 뒤 입고된다
+materials:
+  탄소강 환봉:     {code: CS, unit_cost: 3000, reorder_point: 350, order_qty: 500, lead_days: 2, initial: 1000}
+  스테인리스 환봉: {code: SS, unit_cost: 7000, reorder_point: 200, order_qty: 300, lead_days: 2, initial: 600}
+
+# 원가: 단위당 원가 = (재료비 + 가공비) / 양품 수. 가공비 = 설비 시간당 비용 x (가공 + 셋업 시간)
+# 불량품에 든 비용은 양품에 나눠 얹힌다. 수치는 가상 값(시세 확인 안 함)
+cost:
+  machine_hourly: {선반: 30000, 밀링: 40000, 연마: 50000, 검사: 20000}

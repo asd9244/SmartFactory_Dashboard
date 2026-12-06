@@ -34,6 +34,11 @@ class FakeCommander:
             raise ConnectionError("끊김")
         self.sent.append(speed)
 
+    def send_fault(self, payload):
+        if not self.connected:
+            raise ConnectionError("끊김")
+        self.sent.append(payload)
+
 
 @pytest.fixture
 def client():
@@ -111,3 +116,44 @@ def test_set_speed_rejected(client, speed):
 def test_set_speed_broker_down(client):
     app.state.commander.connected = False
     assert client.post("/api/sim/speed", json={"speed": 20}).status_code == 503
+
+
+@pytest.mark.parametrize("machine,kind", [("M-01", "bearing"), ("G-01", "cooling"), ("L-01", "breakdown"),
+                                          ("Q-01", "breakdown")])
+def test_inject_fault_sends_command(client, machine, kind):
+    r = client.post("/api/control/fault", json={"machine": machine, "kind": kind})
+    assert r.status_code == 202
+    sent = app.state.commander.sent[-1]
+    assert sent["machine"] == machine and sent["kind"] == kind and sent["cmd_id"] == r.json()["cmd_id"]
+
+
+@pytest.mark.parametrize("machine,kind,code", [("L-01", "bearing", 400), ("M-01", "cooling", 400),
+                                               ("G-01", "nope", 400), ("X-9", "breakdown", 404)])
+def test_inject_fault_rejects_wrong_machine_or_kind(client, machine, kind, code):
+    assert client.post("/api/control/fault", json={"machine": machine, "kind": kind}).status_code == code
+    assert app.state.commander.sent == []
+
+
+def test_inject_fault_broker_down(client):
+    app.state.commander.connected = False
+    assert client.post("/api/control/fault", json={"machine": "L-01", "kind": "breakdown"}).status_code == 503
+
+
+@pytest.mark.parametrize("body", [{"customer": "a", "product": "Z", "qty": 10, "due_days": 2},
+                                  {"customer": "a", "product": "A", "qty": 0, "due_days": 2},
+                                  {"customer": "", "product": "A", "qty": 10, "due_days": 2},
+                                  {"customer": "a", "product": "A", "qty": 10, "due_days": 0}])
+def test_add_order_rejects_bad_input(client, body):
+    assert client.post("/api/orders", json=body).status_code in (400, 422)
+
+
+def test_live_websocket_pushes_clock_and_machines(client):
+    app.state.repo.machine_states = lambda: [{"machine_id": "L-01", "ts": T0, "state": "BREAKDOWN",
+                                              "wo_id": None, "cause": "random"}]
+    app.state.repo.open_work_orders = lambda: {"L-01": 2}
+    with client.websocket_connect("/api/ws/live") as ws:
+        msg = ws.receive_json()
+    assert msg["clock"]["factory_ts"].startswith("2026-12-01T06:10")
+    m = {x["id"]: x for x in msg["machines"]}
+    assert m["L-01"]["state"] == "BREAKDOWN" and m["L-01"]["cause"] == "random" and m["L-01"]["open_work_orders"] == 2
+    assert len(msg["machines"]) == 6

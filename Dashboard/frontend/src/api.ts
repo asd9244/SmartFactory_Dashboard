@@ -27,9 +27,37 @@ export type LotTrace = {
   failed_pieces: { ts: string; piece: number; diameter: number }[];
 };
 export type MachineStatus = {
-  id: string; process: string; state: string | null; since: string | null; wo_id: string | null;
+  id: string; process: string; state: string | null; cause: string | null; since: string | null; wo_id: string | null;
   open_work_orders: number;
 };
+export type Wait = { kind: "breakdown" | "queue" | "material"; where: string; hours: number; text: string };
+export type Order = {
+  order_id: string; customer: string; product: string; qty: number; due_ts: string; created_ts: string;
+  source: string; allocated: number; make_qty: number; good: number; inspected: number; waiting_lots: number;
+  status: "WAIT_MATERIAL" | "IN_PROGRESS" | "SHIPPED"; shipped_ts: string | null; predicted_end: string | null;
+  margin_hours: number | null; late: boolean | null; wait: Wait | null;
+};
+export type MachineLive = {
+  id: string; process: string; state: string | null; cause: string | null; since: string | null;
+  wo_id: string | null; queue: number; backlog_hours: number; repair_until: string | null;
+};
+export type Summary = {
+  window_start: string; window_end: string; planned: number; good: number; inspected: number;
+  achievement: number | null; defect_rate: number | null; shipped: number; on_time: number;
+  on_time_rate: number | null; bottleneck: string | null; machines: MachineLive[]; late_orders: Order[];
+};
+export type Stock = {
+  materials: { material: string; stock: number; on_order: number; waiting: number; position: number;
+    reorder_point: number; order_qty: number; lead_days: number; unit_cost: number }[];
+  purchases: { po_id: string; material: string; qty: number; ordered_ts: string; due_ts: string;
+    received_ts: string | null }[];
+  finished: { product: string; waiting_shipment: number; free: number }[];
+};
+export type Cost = {
+  product: string; lots: number; started: number; good: number; material: number; processing: number;
+  defect_loss: number; unit_cost: number | null;
+};
+export type Live = { clock: Clock | null; machines: MachineStatus[] };
 export type Oee = {
   machine_id: string; process: string; window_start: string; window_end: string;
   planned_min: number; run_min: number;
@@ -70,6 +98,13 @@ export const api = {
     return get<WorkOrder[]>(`/api/work-orders?${q}`);
   },
   setSpeed: (speed: number) => post<{ requested_speed: number }>("/api/sim/speed", { speed }),
+  summary: (hours = 24) => get<Summary>(`/api/summary?hours=${hours}`),
+  orders: (limit = 200) => get<Order[]>(`/api/orders?limit=${limit}`),
+  addOrder: (o: { customer: string; product: string; qty: number; due_days: number }) =>
+    post<{ order_id: string }>("/api/orders", o),
+  stock: () => get<Stock>("/api/stock"),
+  costs: (days = 7) => get<Cost[]>(`/api/costs?days=${days}`),
+  injectFault: (machine: string, kind: string) => post<{ cmd_id: string }>("/api/control/fault", { machine, kind }),
   clock: () => get<Clock>("/api/clock"),
   sensors: (machine: string, metric: string, since?: string, limit = 500) => {
     const q = new URLSearchParams({ metric, limit: String(limit) });

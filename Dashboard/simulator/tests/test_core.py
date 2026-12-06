@@ -168,3 +168,13 @@ def test_shift_calendar():
 def test_factory_time():
     assert CFG.factory_time(60) == datetime.fromisoformat("2026-12-01T09:00:00+09:00")
     assert CFG.minutes_of(datetime.fromisoformat("2026-12-02T08:00:00+09:00")) == DAY
+
+
+def test_state_event_names_new_work_order_even_without_setup():
+    # 같은 제품 LOT 두 개를 이어서 하면 셋업 없이 RUN이 이어진다. 그래도 두 번째 작업지시로 상태를 다시 알린다
+    wos = [WorkOrder("W1", "X1", 1, "선반", "L-01", "A", 5), WorkOrder("W2", "X2", 1, "선반", "L-01", "A", 5)]
+    sink = run(3 * 60, wos)
+    runs = [e.data.get("wo_id") for e in sink.events if e.type == "state" and e.machine == "L-01"
+            and e.data["state"] == RUN]
+    assert "W1" in runs and "W2" in runs
+    assert not events(sink, "state", "L-01")[-1].data.get("wo_id")   # 끝나면 작업지시 없이 대기
