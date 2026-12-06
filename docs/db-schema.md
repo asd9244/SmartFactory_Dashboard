@@ -30,13 +30,15 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 
 | event_type | 뜻 | data |
 |---|---|---|
-| state | 설비 상태가 바뀜(상태가 같아도 작업지시가 바뀌면 다시 보냄) | `state`: RUN(가공), IDLE(대기), SETUP(셋업), MINOR_STOP(짧은 정지), TOOL_CHANGE(공구 교체), BREAKDOWN(고장 정지, 계획 외), HANDOVER(인수인계, 계획 정지), OFF(비근무). 작업 중이면 `wo_id`, 고장이면 `cause` |
-| wo_start | 작업지시 시작 | `wo_id`, `lot_id`, `seq` |
+| state | 설비 상태가 바뀜(상태가 같아도 작업지시가 바뀌면 다시 보냄) | `state`: RUN(가공), IDLE(대기), SETUP(셋업), MINOR_STOP(짧은 정지), TOOL_CHANGE(공구 교체), BREAKDOWN(고장 정지, 계획 외), HANDOVER(인수인계, 계획 정지), MAINT(계획 보전, 계획 정지), OFF(비근무). 작업 중이면 `wo_id`, 고장이면 `cause`, 계획 보전이면 `cause`에 보전 종류(bearing \| cooling) |
+| wo_start | 작업지시 시작 | `wo_id`, `lot_id`, `seq`, `product` |
 | wo_done | 작업지시 완료(LOT 전체가 그 공정을 마침) | `wo_id`, `lot_id`, `seq`, `qty` |
 | part_done | 제품 한 개 가공 완료 | `wo_id`, `lot_id`, `piece`(LOT 안 번호), `product`, `cycle_min`. 검사(Q-01)면 `diameter`, `pass`도 |
 | tool_change | 공구 교체 | `wear`(교체 전 마모량) |
 | breakdown | 고장으로 멈춤 | `cause`: random(돌발) \| bearing(베어링 마모) \| cooling(냉각 이상) |
 | repaired | 수리 끝 | `cause`, `repair_min`(수리에 걸린 분) |
+| maintenance | 계획 보전 시작(지금 깎던 제품을 마친 뒤) | `kind`: bearing(베어링 교체) \| cooling(냉각 장치 정비) |
+| maintained | 계획 보전 끝 | `kind`, `maint_min`(걸린 분) |
 
 ## customer_order
 고객 주문(ERP). 매일 08:00 무작위 주문(시드로 재현), 제어 화면에서 추가한 주문. 결정 0014.
@@ -115,6 +117,23 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 | cooling_onset | 냉각 이상이 시작됨 | `{machine, rise_hours, injected}` |
 | breakdown | 고장과 실제 수리 시간 | `{machine, cause, repair_min}` |
 | inject | 제어 화면에서 넣은 고장·조짐 | `{machine, kind: breakdown\|bearing\|cooling}` |
+| maintenance | 계획 보전 시작과 그때 남아 있던 실제 수명 | `{machine, kind, remaining_hours}` |
+
+## pdm_score
+예지보전 점수(4일차). 설비마다 가공 1시간(가공 중 1분 값 60개)마다 1줄. 과거 기간은 history 단계가, 그 뒤는 backend가 넣는다. 정답 표(sim_truth)는 쓰지 않은 모델의 결과다. 열 설명은 init.sql의 COMMENT.
+
+| 열 | 설명 |
+|---|---|
+| ts, machine_id | 그 1시간의 마지막 센서 값 시각, 설비 ID (기본 키) |
+| score | 이상 점수 = 잔차 ÷ 주의 기준(센서 중 가장 큰 값) |
+| level | 0 정상 \| 1 주의 \| 2 경고(보전 권고) |
+| alarm, baseline_alarm | 주의 조건을 채웠는지, 비교 기준(단순 임계값) 알람 |
+| cause, rul_run_h, rul_cal_h | RUL 대상 고장, 남은 가공 시간, 공장 시간 환산 |
+| top_metric, top_resid, top_thr, slope6, product | 근거: 가장 벗어난 센서, 잔차, 주의 기준, 최근 6시간 변화, 제품 |
+| ratios | 센서별 잔차 ÷ 주의 기준 |
+
+## 과거 데이터
+docker compose의 `history` 단계가 DB가 비어 있을 때 한 번 만든다(MQTT 안 거침). 설정의 `history.days`일(240일)을 같은 시드로 메모리에서 돌려 위 표들에 한꺼번에 쓰고, 시뮬레이터 이어 돌리기 기록을 남긴다. 그래서 실시간은 과거의 끝(설정의 start_time)부터 이어진다.
 
 ## sim_clock
 시뮬레이터의 현재 공장 시각. 한 줄만 있다.

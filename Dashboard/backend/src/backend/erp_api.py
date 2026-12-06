@@ -15,7 +15,7 @@ from .predict import Wait
 
 router = APIRouter(prefix="/api")
 
-WAIT_TEXT = {"breakdown": "{} 고장 수리 대기", "queue": "{} 대기열", "material": "{} 입고 대기"}
+WAIT_TEXT = {"breakdown": "{} 고장 수리 대기", "maintenance": "{} 계획 보전 대기", "queue": "{} 대기열", "material": "{} 입고 대기"}
 
 
 def get_mes(request: Request):

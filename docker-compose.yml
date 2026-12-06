@@ -57,6 +57,26 @@ services:
       interval: 1s
       retries: 60
 
+  # 한 번 돌고 끝나는 단계(4일차): DB가 비었으면 과거 데이터(config history.days일)를 만들어 DB에 바로 쓰고,
+  # 예지보전 모델을 학습해 models 볼륨에 둔다. 시뮬레이터·backend는 이 단계가 끝난 뒤 뜬다. 이미 있으면 바로 끝난다
+  history:
+    build:
+      context: ./Dashboard
+      dockerfile: docker/python.Dockerfile
+      args: {PACKAGE: backend}
+    command: ["python", "-m", "backend.history_main"]
+    restart: "no"
+    environment:
+      <<: *pyenv
+      SIM_STATE_DIR: /state
+      MODEL_DIR: /models
+    volumes:
+      - ./Dashboard/config:/config:ro
+      - simstate:/state
+      - models:/models
+    depends_on:
+      db: {condition: service_healthy}
+
   simulator:
     <<: *python
     build:
@@ -75,6 +95,7 @@ services:
     depends_on:
       broker: {condition: service_healthy}
       collector: {condition: service_healthy}
+      history: {condition: service_completed_successfully}
 
   backend:
     <<: *python
@@ -84,8 +105,15 @@ services:
       args: {PACKAGE: backend}
     command: ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8000"]
     ports: ["8000:8000"]
+    environment:
+      <<: *pyenv
+      MODEL_DIR: /models
+    volumes:
+      - ./Dashboard/config:/config:ro
+      - models:/models:ro
     depends_on:
       db: {condition: service_healthy}
+      history: {condition: service_completed_successfully}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 2s
@@ -101,3 +129,4 @@ services:
 volumes:
   dbdata:
   simstate:
+  models:     # 예지보전 모델 파일(history 단계가 만든다). down -v로 함께 지워진다

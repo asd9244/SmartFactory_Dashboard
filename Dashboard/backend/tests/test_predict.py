@@ -91,3 +91,13 @@ def test_remaining_work_counts_machining_setup_and_repair_not_waiting():
     assert fc.machine_work["L-01"] == 200                    # 선반 50 x 4분
     assert fc.machine_work["M-01"] == (410 - 60) + 300       # 남은 수리 350분 + 밀링 50 x 6분
     assert fc.machine_work["Q-01"] == 0                      # 앞 공정(연마) 작업지시가 없어 계산 안 됨
+
+
+def test_planned_maintenance_blocks_machine_until_done():
+    """계획 보전 중인 설비는 보전 시간(maint_<대상>)이 끝나야 비고, 기다린 이유는 계획 보전 대기."""
+    rep = REPAIR | {"maint_bearing": 120.0}
+    ms = [MachineNow("M-01", "MAINT", 60, "bearing", "A")]
+    fc = forecast(90, ms, [wo("L", 2, "M-01", ready=90)], CAL, CFG.std_time, PROC, SETUP, rep)
+    assert fc.repair_until["M-01"] == 180
+    assert fc.wo["L-2"].start == 180
+    assert fc.wo["L-2"].wait.kind == "maintenance" and fc.wo["L-2"].wait.minutes == 90

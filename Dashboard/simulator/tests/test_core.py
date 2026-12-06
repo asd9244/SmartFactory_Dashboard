@@ -166,8 +166,13 @@ def test_shift_calendar():
 
 
 def test_factory_time():
-    assert CFG.factory_time(60) == datetime.fromisoformat("2026-12-01T09:00:00+09:00")
-    assert CFG.minutes_of(datetime.fromisoformat("2026-12-02T08:00:00+09:00")) == DAY
+    # 시뮬레이션 0분 = 과거 데이터 시작 = 실시간 시작(설정의 start_time) - history.days일
+    live = datetime.fromisoformat(CFG.raw["start_time"])
+    days = CFG.raw["history"]["days"]
+    assert CFG.live_start == live
+    assert CFG.factory_time(days * DAY + 60) == datetime.fromisoformat("2026-12-01T09:00:00+09:00")
+    assert CFG.minutes_of(datetime.fromisoformat("2026-12-02T08:00:00+09:00")) == (days + 1) * DAY
+    assert config.parse({**CFG.raw, "history": {"days": 0}}).start_time == live
 
 
 def test_state_event_names_new_work_order_even_without_setup():

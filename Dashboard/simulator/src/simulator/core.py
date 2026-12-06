@@ -24,6 +24,7 @@ TOOL_CHANGE = "TOOL_CHANGE"  # 공구 교체
 HANDOVER = "HANDOVER"        # 교대 인수인계로 정지(계획 정지)
 OFF = "OFF"                  # 비근무(어느 교대에도 속하지 않는 시간)
 BREAKDOWN = "BREAKDOWN"      # 고장 정지(수리 중)
+MAINT = "MAINT"              # 계획 보전(계획 정지). 결정 0006
 
 # 고장 원인
 RANDOM, BEARING, COOLING = "random", "bearing", "cooling"
@@ -70,7 +71,12 @@ class WorkOrder:
 
 @dataclass(frozen=True)
 class FaultCommand:
-    """제어 화면에서 넣는 고장·조짐. kind: breakdown(돌발 고장 지금) | bearing(베어링 마모 빠르게) | cooling(냉각 이상 시작)."""
+    """제어 화면에서 넣는 고장·조짐과 계획 보전 명령.
+
+    kind: breakdown(돌발 고장 지금) | bearing(베어링 마모 빠르게) | cooling(냉각 이상 시작)
+        | maintain_bearing(베어링 교체) | maintain_cooling(냉각 장치 정비).
+    보전은 지금 깎는 제품 하나를 마친 뒤 시작한다(가공 중인 제품을 버리지 않는다).
+    """
     cmd_id: str
     machine: str
     kind: str
@@ -204,6 +210,7 @@ class Machine:
         self.faults = raw.get("faults") or {}
         self._kick = self.env.event()          # 버튼으로 넣은 고장·조짐을 바로 반영하려고 기다림을 깨운다
         self.pending_breakdown: str | None = None
+        self.pending_maint: str | None = None     # 보전 명령을 받았고 아직 시작하지 않은 것(bearing | cooling)
         fr = self.faults.get("random")
         self.until_random = self.fault_rng.expovariate(1 / (fr["mtbf_hours"] * 60)) if fr else math.inf
         fb = self.faults.get("bearing")
@@ -358,12 +365,40 @@ class Machine:
             self.until_cooling = self._next_cooling()
         self._event("repaired", {"cause": cause, "repair_min": round(repair, 2)})
 
+    def _maintain(self):
+        """계획 보전: 달력 시간으로 정해진 시간 동안 멈추고, 대상 부품을 새것으로 돌린다.
+        냉각 장치는 이상이 진행 중일 때만 되돌릴 것이 있다(시작 시점은 무작위라 정비해도 다음 시작이 늦춰지지 않는다)."""
+        kind, self.pending_maint = self.pending_maint, None
+        minutes = self.faults["maintenance"][kind]["hours"] * 60
+        if kind == BEARING:
+            remain = (1 - self.bearing_p) / self.bearing_rate / 60
+        else:
+            remain = (1 - self.cool_p) / self.cool_rate / 60 if self.cool_active else None
+        self._event("maintenance", {"kind": kind})
+        self._set_state(MAINT, cause=kind)
+        self.sink.truth(Truth(self.env.now, "maintenance", {
+            "machine": self.mc.id, "kind": kind,
+            "remaining_hours": None if remain is None else round(remain, 2)}))
+        yield self.env.timeout(minutes)
+        if kind == BEARING:
+            self._new_bearing()
+        elif self.cool_active:
+            self.cool_active, self.cool_p = False, 0.0
+            self.until_cooling = self._next_cooling()
+        self._event("maintained", {"kind": kind, "maint_min": round(minutes, 2)})
+
     def inject(self, kind: str) -> bool:
         """제어 화면 버튼. 해당 설비에 맞지 않거나 이미 고장 중이면 False."""
-        if self.state == BREAKDOWN:
+        if self.state in (BREAKDOWN, MAINT):
             return False
         inj = self.faults.get("inject", {})
-        if kind == "breakdown" and "random" in self.faults:
+        if kind.startswith("maintain_"):
+            target = kind.removeprefix("maintain_")
+            ok = (target == BEARING and self.has_bearing) or (target == COOLING and self.has_cooling)
+            if not ok or self.pending_maint or "maintenance" not in self.faults:
+                return False
+            self.pending_maint = target
+        elif kind == "breakdown" and "random" in self.faults:
             self.pending_breakdown = RANDOM
         elif kind == "bearing" and self.has_bearing:
             # 진행도는 이어 가고(진동이 튀지 않게), 남은 수명만 줄인다
@@ -399,6 +434,9 @@ class Machine:
             if self.pending_breakdown:
                 yield from self._breakdown(self.pending_breakdown)
                 continue
+            if self.pending_maint:
+                yield from self._maintain()
+                continue
             wo = self._next_ready()
             if wo is None:
                 end = self.cal.shift_end(env.now)
@@ -419,7 +457,7 @@ class Machine:
         raw = self.cfg.raw
         lot = self.f.lots[wo.lot_id]
         self.current_wo = wo
-        self._event("wo_start", {"wo_id": wo.wo_id, "lot_id": wo.lot_id, "seq": wo.seq})
+        self._event("wo_start", {"wo_id": wo.wo_id, "lot_id": wo.lot_id, "seq": wo.seq, "product": wo.product})
         if self.product != wo.product:
             lo, hi = raw["setup_min"]
             yield from self._spend(self.rng.uniform(lo, hi), SETUP)
@@ -428,6 +466,8 @@ class Machine:
         tool = raw["tool"]
         base_rate = raw["defect"]["base_rate"].get(self.mc.process, 0.0)
         for i in range(wo.qty):
+            if self.pending_maint:
+                yield from self._maintain()
             if self.has_tool and self.wear >= tool["replace_every"]:
                 yield from self._spend(tool["change_min"], TOOL_CHANGE)
                 self._event("tool_change", {"wear": round(self.wear, 2)})

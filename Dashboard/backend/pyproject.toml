@@ -10,10 +10,12 @@ dependencies = [
     "psycopg-pool>=3.2",
     "paho-mqtt>=2.1",
     "simulator",
+    "ml",
 ]
 
 [tool.uv.sources]
 simulator = { workspace = true }
+ml = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

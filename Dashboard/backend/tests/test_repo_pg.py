@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from conftest import ADMIN_URL, fresh_db
+from simulator.core import FaultCommand
 
 pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="TEST_DATABASE_URL 없음: DB 통합 테스트 건너뜀")
 
@@ -25,7 +26,7 @@ if ADMIN_URL:
     from backend.repo import PgRepo
     from backend.service import MesService
     from simulator import config
-    from simulator.core import Factory, FaultCommand, ListSink
+    from simulator.core import Factory, ListSink
     from simulator.mqtt_io import parse_workorder
 
     CFG = config.load()

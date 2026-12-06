@@ -8,6 +8,7 @@ export const STATES: { key: string; label: string; color: string }[] = [
   { key: "TOOL_CHANGE", label: "공구 교체", color: "var(--st-tool)" },
   { key: "BREAKDOWN", label: "고장", color: "var(--st-down)" },
   { key: "IDLE", label: "대기", color: "var(--st-idle)" },
+  { key: "MAINT", label: "계획 보전", color: "var(--st-handover)" },   // 계획 정지라 인수인계와 같은 회색
   { key: "HANDOVER", label: "인수인계", color: "var(--st-handover)" },
   { key: "OFF", label: "비근무", color: "var(--st-handover)" },
 ];
@@ -27,6 +28,16 @@ export const FAULT_KINDS: { key: string; label: string; process?: string; help: 
   { key: "cooling", label: "냉각 이상 시작", process: "연마",
     help: "냉각수 온도가 오르고 불량이 늘다가 가공 6시간 뒤 멈춥니다(정비 1시간)." },
 ];
+// 예지보전 경보 단계: 색만으로 구분하지 않고 아이콘 + 글자를 함께 쓴다
+export const LEVELS: { icon: string; label: string; color: string }[] = [
+  { icon: "○", label: "정상", color: "var(--text-secondary)" },
+  { icon: "●", label: "주의", color: "var(--warning)" },
+  { icon: "▲", label: "경고", color: "var(--critical)" },
+];
+export const MAINT_KINDS: Record<string, { kind: string; label: string; help: string }> = {
+  밀링: { kind: "bearing", label: "베어링 교체", help: "지금 깎는 제품 하나를 마친 뒤 2시간 멈추고 베어링을 새것으로 바꿉니다(계획 정지)." },
+  연마: { kind: "cooling", label: "냉각 장치 정비", help: "지금 깎는 제품 하나를 마친 뒤 1시간 멈추고 냉각 장치를 정비합니다(계획 정지)." },
+};
 export const ORDER_STATUS: Record<string, string> = { WAIT_MATERIAL: "자재 대기", IN_PROGRESS: "생산 중", SHIPPED: "출하" };
 
 export const pct = (v: number | null | undefined, digits = 1) =>

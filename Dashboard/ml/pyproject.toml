@@ -1,0 +1,17 @@
+[project]
+name = "ml"
+version = "0.1.0"
+description = "예지보전: 이상 탐지, RUL 예측 학습·추론"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "scikit-learn>=1.5",
+    "simulator",
+]
+
+[tool.uv.sources]
+simulator = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

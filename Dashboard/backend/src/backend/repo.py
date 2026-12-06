@@ -363,3 +363,69 @@ JOIN machine_event q ON q.lot_id = pd.lot_id AND q.event_type = 'part_done'
      AND q.machine_id = ANY(%s) AND (q.data->>'piece') = (pd.data->>'piece')
 WHERE pd.event_type = 'part_done' AND pd.ts > %s AND pd.ts <= %s
 GROUP BY pd.machine_id""", (inspect_machines, t0, t1))
+
+    # ---- 예지보전(4일차) ----
+    def pdm_start_points(self) -> list[dict]:
+        """설비별 마지막 공구 교체, 마지막 부품 교체(베어링·냉각 수리 또는 계획 보전), 첫 이벤트 시각.
+        실시간 점수 계산을 다시 시작할 때 특징(공구 교체 뒤 개수, 교체 뒤 가공 시간)을 맞게 세려면 여기부터 읽어야 한다."""
+        return self._all("""
+SELECT machine_id,
+       max(ts) FILTER (WHERE event_type = 'tool_change') AS tool,
+       max(ts) FILTER (WHERE (event_type = 'repaired' AND data->>'cause' IN ('bearing', 'cooling'))
+                          OR event_type = 'maintained') AS replaced,
+       min(ts) AS first
+FROM machine_event GROUP BY machine_id""")
+
+    def pdm_last_score_ts(self) -> datetime | None:
+        r = self._one("SELECT max(ts) AS ts FROM pdm_score")
+        return r["ts"] if r else None
+
+    def pdm_feed(self, t0: datetime, t1: datetime) -> tuple[list[tuple], list[tuple]]:
+        """(t0, t1]의 1분 요약 센서 값과 특징에 쓰는 이벤트. 시각 순."""
+        with self.pool.connection() as conn:
+            readings = conn.execute(
+                "SELECT ts, machine_id, metric, value FROM sensor_reading WHERE ts > %s AND ts <= %s "
+                "AND metric <> 'diameter' ORDER BY ts", (t0, t1)).fetchall()
+            events = conn.execute(
+                "SELECT ts, machine_id, event_type, data FROM machine_event WHERE ts > %s AND ts <= %s "
+                "AND event_type IN ('wo_start', 'part_done', 'tool_change', 'breakdown', 'repaired', "
+                "'maintenance', 'maintained') ORDER BY ts", (t0, t1)).fetchall()
+        return ([(r["ts"], r["machine_id"], r["metric"], r["value"]) for r in readings],
+                [(r["ts"], r["machine_id"], r["event_type"], r["data"]) for r in events])
+
+    def insert_scores(self, rows: list[tuple], columns: str) -> None:
+        if not rows:
+            return
+        n = len(columns.split(","))
+        with self.pool.connection() as conn:
+            conn.cursor().executemany(
+                f"INSERT INTO pdm_score ({columns}) VALUES ({', '.join(['%s'] * n)}) "
+                "ON CONFLICT (machine_id, ts) DO NOTHING", rows)
+
+    def pdm_latest(self) -> list[dict]:
+        return self._all("SELECT DISTINCT ON (machine_id) * FROM pdm_score ORDER BY machine_id, ts DESC")
+
+    def pdm_scores(self, machine_id: str, since: datetime) -> list[dict]:
+        return self._all("SELECT * FROM pdm_score WHERE machine_id = %s AND ts > %s ORDER BY ts", (machine_id, since))
+
+    def pdm_alarm_rises(self, machine_id: str, since: datetime) -> list[dict]:
+        """경보 단계가 올라간 때(정상 -> 주의, -> 경고). 단계별로 처음 올라간 시각만."""
+        return self._all("""
+SELECT ts, level, prev, cause, rul_run_h, rul_cal_h, top_metric, top_resid, top_thr, product FROM (
+  SELECT *, lag(level, 1, 0::smallint) OVER (ORDER BY ts) AS prev FROM pdm_score WHERE machine_id = %s) s
+WHERE level > prev AND ts > %s ORDER BY ts DESC""", (machine_id, since))
+
+    def machine_fault_events(self, machine_id: str, since: datetime) -> list[dict]:
+        return self._all(
+            "SELECT ts, event_type, data FROM machine_event WHERE machine_id = %s AND ts > %s "
+            "AND event_type IN ('breakdown', 'repaired', 'maintenance', 'maintained') ORDER BY ts DESC",
+            (machine_id, since))
+
+    def machine_state_changes(self, machine_id: str, t0: datetime, t1: datetime) -> tuple[str | None, list[dict]]:
+        before = self._one(
+            "SELECT data->>'state' AS state FROM machine_event WHERE machine_id = %s AND event_type = 'state' "
+            "AND ts <= %s ORDER BY ts DESC LIMIT 1", (machine_id, t0))
+        changes = self._all(
+            "SELECT ts, data->>'state' AS state FROM machine_event WHERE machine_id = %s AND event_type = 'state' "
+            "AND ts > %s AND ts <= %s ORDER BY ts", (machine_id, t0, t1))
+        return (before["state"] if before else None), changes

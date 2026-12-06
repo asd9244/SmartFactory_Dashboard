@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type MachineInfo, type SimSettings } from "./api";
 import { ControlPage } from "./ControlPage";
+import { EquipmentPage } from "./EquipmentPage";
 import { MainPage } from "./MainPage";
 import { OrdersPage } from "./OrdersPage";
 import { SensorPage } from "./SensorPage";
@@ -13,6 +14,7 @@ import { useLive } from "./useLive";
 const PAGES = [
   { key: "main", label: "메인" },
   { key: "status", label: "설비 현황" },
+  { key: "equipment", label: "설비 상세" },
   { key: "work", label: "작업지시·실적" },
   { key: "orders", label: "주문·자재·원가" },
   { key: "sensor", label: "센서" },
@@ -56,6 +58,7 @@ export default function App() {
       {error && <p className="error">연결 문제: {error}</p>}
       {page === "main" && <MainPage live={live.data?.machines} />}
       {page === "status" && <StatusPage />}
+      {page === "equipment" && machines.length > 0 && <EquipmentPage machines={machines} live={live.data?.machines} />}
       {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} />}
       {page === "orders" && <OrdersPage />}
       {page === "sensor" && machines.length > 0 && <SensorPage machines={machines} sim={sim} />}

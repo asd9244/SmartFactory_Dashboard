@@ -149,3 +149,39 @@ COMMENT ON TABLE  sim_truth      IS '시뮬레이터 정답 기록. 예지보전
 COMMENT ON COLUMN sim_truth.ts   IS '공장 시각';
 COMMENT ON COLUMN sim_truth.kind IS 'defect | tool_over_limit | bearing_installed | cooling_onset | breakdown | inject. docs/db-schema.md 참고';
 COMMENT ON COLUMN sim_truth.data IS '정답 내용. docs/db-schema.md 참고';
+
+-- 4일차: 예지보전 점수. 설비마다 가공 1시간마다 1줄(backend가 실시간으로, history 단계가 과거 기간을 넣는다)
+CREATE TABLE pdm_score (
+    ts          timestamptz      NOT NULL,
+    machine_id  text             NOT NULL,
+    score       double precision NOT NULL,
+    level       smallint         NOT NULL,
+    alarm       boolean          NOT NULL,
+    baseline_alarm boolean       NOT NULL,
+    cause       text,
+    rul_run_h   double precision,
+    rul_cal_h   double precision,
+    top_metric  text,
+    top_resid   double precision,
+    top_thr     double precision,
+    slope6      double precision,
+    product     text,
+    ratios      jsonb            NOT NULL DEFAULT '{}',
+    PRIMARY KEY (machine_id, ts)
+);
+COMMENT ON TABLE  pdm_score                IS '예지보전 점수: 설비마다 가공 1시간(가공 중 1분 요약값 60개)마다 1줄. 정답 표는 쓰지 않은 모델의 결과';
+COMMENT ON COLUMN pdm_score.ts             IS '그 1시간의 마지막 센서 값 시각(공장 시각)';
+COMMENT ON COLUMN pdm_score.machine_id     IS '설비 ID';
+COMMENT ON COLUMN pdm_score.score          IS '이상 점수 = 잔차 / 주의 기준 (센서 중 가장 큰 값). 1을 넘으면 주의 기준을 넘음';
+COMMENT ON COLUMN pdm_score.level          IS '0 정상 | 1 주의(기준을 연속으로 넘음) | 2 경고(RUL이 경고 기준 이하, 보전 권고)';
+COMMENT ON COLUMN pdm_score.alarm          IS '주의 조건(연속 규칙)을 채웠는지';
+COMMENT ON COLUMN pdm_score.baseline_alarm IS '비교 기준(단순 임계값: 원값 고정 기준) 알람';
+COMMENT ON COLUMN pdm_score.cause          IS 'RUL 대상 고장(bearing | cooling). 해당 고장이 없는 설비는 NULL';
+COMMENT ON COLUMN pdm_score.rul_run_h      IS '고장까지 남은 가공 시간 예측(h). 대표 센서가 조짐 기준 아래면 NULL';
+COMMENT ON COLUMN pdm_score.rul_cal_h      IS '공장 시간으로 환산한 RUL(h) = 가공 시간 RUL / 최근 24시간 가공 비율';
+COMMENT ON COLUMN pdm_score.top_metric     IS '근거: 가장 벗어난 센서';
+COMMENT ON COLUMN pdm_score.top_resid      IS '근거: 그 센서의 잔차(평소 값보다 얼마나 높은지, 센서 단위)';
+COMMENT ON COLUMN pdm_score.top_thr        IS '근거: 그 센서의 주의 기준(잔차, 센서 단위)';
+COMMENT ON COLUMN pdm_score.slope6         IS '근거: 그 센서 잔차의 최근 6시간(가공) 변화';
+COMMENT ON COLUMN pdm_score.product        IS '그 1시간에 가장 많이 깎은 제품';
+COMMENT ON COLUMN pdm_score.ratios         IS '센서별 잔차 / 주의 기준';

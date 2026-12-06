@@ -157,3 +157,53 @@ def test_same_seed_same_faults():
     a, _ = run(20, busy("M-01", "밀링"), seed=5)
     b, _ = run(20, busy("M-01", "밀링"), seed=5)
     assert a.events == b.events and a.truths == b.truths
+
+
+# ---- 계획 보전(4일차) ----
+def test_maintain_bearing_resets_wear_without_breakdown():
+    """베어링 교체 명령: 지금 깎는 제품 하나를 마친 뒤 2시간 MAINT, 새 베어링이 달리고 고장은 나지 않는다."""
+    from simulator.core import MAINT
+    wos = busy("M-01", "밀링", 200)
+    sink, f = run(2, wos, inject=[(600, FaultCommand("m1", "M-01", "maintain_bearing"))])
+    starts = [e for e in sink.events if e.machine == "M-01" and e.type == "maintenance"]
+    done = [e for e in sink.events if e.machine == "M-01" and e.type == "maintained"]
+    assert len(starts) == 1 and len(done) == 1
+    assert done[0].t - starts[0].t == pytest.approx(F["maintenance"]["bearing"]["hours"] * 60)
+    # 명령 뒤 처음 끝난 제품 바로 다음에 보전이 시작된다
+    first_part = min(e.t for e in sink.events if e.machine == "M-01" and e.type == "part_done" and e.t >= 600)
+    assert starts[0].t == pytest.approx(first_part)
+    states = [e.data["state"] for e in sink.events if e.machine == "M-01" and e.type == "state"
+              and starts[0].t <= e.t < done[0].t]
+    assert states == [MAINT]
+    installed = [t for t in sink.truths if t.kind == "bearing_installed" and t.data["machine"] == "M-01"]
+    assert len(installed) == 2 and installed[1].t == pytest.approx(done[0].t)
+    m = [t for t in sink.truths if t.kind == "maintenance"][0]
+    assert m.data["kind"] == "bearing" and m.data["remaining_hours"] > 0
+
+
+def test_maintain_rejected_on_wrong_machine_or_twice():
+    sink = ListSink()
+    f = Factory(CFG, sink)
+    for wo in busy("M-01", "밀링", 5):
+        f.submit(wo)
+    f.run_until(120)
+    assert not f.inject(FaultCommand("x1", "L-01", "maintain_bearing"))    # 선반엔 베어링 모델 없음
+    assert not f.inject(FaultCommand("x2", "M-01", "maintain_cooling"))    # 밀링엔 냉각 모델 없음
+    assert f.inject(FaultCommand("x3", "M-01", "maintain_bearing"))
+    assert not f.inject(FaultCommand("x4", "M-01", "maintain_bearing"))    # 이미 받은 보전이 있음
+
+
+def test_maintain_cooling_stops_active_anomaly():
+    """냉각 이상 진행 중에 정비하면 정지(고장)로 가지 않는다."""
+    wos = busy("G-01", "연마", 200)
+    inj = [(300, FaultCommand("c1", "G-01", "cooling")), (420, FaultCommand("c2", "G-01", "maintain_cooling"))]
+    sink, f = run(1, wos, inject=inj)
+    assert not breakdowns(sink, "G-01", "cooling")
+    assert any(e.type == "maintained" and e.machine == "G-01" for e in sink.events)
+    assert f.machines["G-01"].cool_active is False
+
+
+def test_maintenance_is_planned_stop_in_oee():
+    from backend.oee import compute
+    o = compute({"RUN": 600, "MAINT": 120, "IDLE": 0}, 600, 100, 100, 100)
+    assert o.planned_min == 600 and o.availability == 1.0

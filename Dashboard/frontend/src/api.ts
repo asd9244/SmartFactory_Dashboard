@@ -30,7 +30,7 @@ export type MachineStatus = {
   id: string; process: string; state: string | null; cause: string | null; since: string | null; wo_id: string | null;
   open_work_orders: number;
 };
-export type Wait = { kind: "breakdown" | "queue" | "material"; where: string; hours: number; text: string };
+export type Wait = { kind: "breakdown" | "maintenance" | "queue" | "material"; where: string; hours: number; text: string };
 export type Order = {
   order_id: string; customer: string; product: string; qty: number; due_ts: string; created_ts: string;
   source: string; allocated: number; make_qty: number; good: number; inspected: number; waiting_lots: number;
@@ -64,6 +64,22 @@ export type Oee = {
   availability: number | null; performance: number | null; quality: number | null; oee: number | null;
   idle_share: number | null; minutes: Record<string, number>;
   produced: number; inspected: number; good: number;
+};
+
+export type PdmNow = {
+  machine_id: string; ts: string | null; level: number; level_text: string; score: number | null;
+  cause: string | null; rul_run_h: number | null; rul_cal_h: number | null; rul_text: string | null;
+  reason: string | null; baseline_alarm: boolean | null; ratios: Record<string, number>;
+};
+export type PdmStatus = { enabled: boolean; model: Record<string, unknown>; warn_hours: number | null; machines: PdmNow[] };
+export type ScorePoint = {
+  ts: string; score: number; level: number; rul_run_h: number | null; rul_cal_h: number | null;
+  baseline_alarm: boolean; ratios: Record<string, number>;
+};
+export type AlarmItem = { ts: string; kind: string; text: string };
+export type Reliability = {
+  window_start: string; window_end: string; run_h: number; failures: number; mtbf_h: number | null;
+  repair_h: number; mttr_h: number | null; by_cause: Record<string, number>; maintenance: number;
 };
 
 async function get<T>(path: string): Promise<T> {
@@ -106,6 +122,15 @@ export const api = {
   costs: (days = 7) => get<Cost[]>(`/api/costs?days=${days}`),
   injectFault: (machine: string, kind: string) => post<{ cmd_id: string }>("/api/control/fault", { machine, kind }),
   clock: () => get<Clock>("/api/clock"),
+  pdm: () => get<PdmStatus>("/api/pdm"),
+  pdmHistory: (machine: string, hours: number) =>
+    get<ScorePoint[]>(`/api/machines/${encodeURIComponent(machine)}/pdm?hours=${hours}`),
+  alarms: (machine: string, days = 30) =>
+    get<AlarmItem[]>(`/api/machines/${encodeURIComponent(machine)}/alarms?days=${days}`),
+  reliability: (machine: string, days: number) =>
+    get<Reliability>(`/api/machines/${encodeURIComponent(machine)}/reliability?days=${days}`),
+  maintain: (machine: string, kind: string) =>
+    post<{ cmd_id: string }>(`/api/machines/${encodeURIComponent(machine)}/maintenance`, { kind }),
   sensors: (machine: string, metric: string, since?: string, limit = 500) => {
     const q = new URLSearchParams({ metric, limit: String(limit) });
     if (since) q.set("since", since);

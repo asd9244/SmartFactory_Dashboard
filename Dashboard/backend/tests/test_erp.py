@@ -15,8 +15,8 @@ def test_orders_follow_config_and_are_reproducible():
     days = [erp.orders_for_day(CFG, d) for d in range(60)]
     assert days[3] == erp.orders_for_day(CFG, 3)                    # 같은 시드·같은 날 -> 같은 주문
     release, orders = days[1]
-    assert release == datetime.fromisoformat("2026-12-02T08:00:00+09:00")
-    assert orders[0].order_id == "O20261202-01"
+    assert release == CFG.start_time + timedelta(days=1)       # 시뮬레이션 1일째 08:00
+    assert orders[0].order_id == f"O{release:%Y%m%d}-01"
     allo = [o for _, os_ in days for o in os_]
     assert all(O["per_day"][0] <= len(os_) <= O["per_day"][1] for _, os_ in days)
     assert all(O["qty"][0] <= o.qty <= O["qty"][1] for o in allo)

@@ -19,6 +19,7 @@ from simulator import config as factory_config
 from .erp_api import router as erp_router
 from .mes_api import machine_status_list
 from .mes_api import router as mes_router
+from .pdm_api import router as pdm_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
@@ -80,12 +81,20 @@ async def lifespan(app: FastAPI):
     from .service import MesService, start_loop
     app.state.mes = MesService(CFG, app.state.repo, app.state.commander)
     stop = threading.Event()
+    from . import pdm_service
+    own_pdm = not hasattr(app.state, "pdm")
+    if own_pdm:
+        app.state.pdm = pdm_service.PdmService(CFG, app.state.repo, os.environ.get("MODEL_DIR", "/models"))
     if getattr(app.state, "start_mes_loop", True):
         # MES·ERP: 1초(현실)마다 공장 시각을 보고 주문·입고·출하·자재·발주·하달을 처리한다
         start_loop(app.state.mes, app.state.repo.clock, stop)
+        # 예지보전: 2초(현실)마다 새 센서 값으로 가공 1시간 단위 점수를 낸다(4일차)
+        pdm_service.start_loop(app.state.pdm, app.state.repo.clock, stop)
     yield
     stop.set()
     del app.state.mes
+    if own_pdm:
+        del app.state.pdm
     for dep in (app.state.repo, app.state.commander):
         close = getattr(dep, "close", None)
         if close:
@@ -95,6 +104,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="SmartFactory Dashboard API", lifespan=lifespan)
 app.include_router(mes_router)
 app.include_router(erp_router)
+app.include_router(pdm_router)
 
 
 def repo(request: Request):

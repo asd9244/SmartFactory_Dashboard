@@ -20,6 +20,7 @@ if ADMIN_URL:
 
     CFG = config.load()
     T0 = CFG.start_time
+    OID = f"M{T0:%Y%m%d}"   # 그날 첫 주문 번호 앞부분(시뮬레이션 0시 = 과거 데이터 시작일)
     TABLES = "machine_event, work_order, product_lot, purchase_order, customer_order, sim_clock, sim_truth"
 
 
@@ -133,30 +134,30 @@ def test_ship_when_good_reaches_order_qty_and_leftover_becomes_stock(env):
     url, repo, cmd, svc = env
     svc.add_order(T0, "고객사1", "A", 30, 3)                    # LOT 31개(여유 1개)
     svc.tick(T0)
-    inspect_lot(url, "M20261201-01-L1", 31, fail=0, minute=300)
+    inspect_lot(url, f"{OID}-01-L1", 31, fail=0, minute=300)
     svc.tick(T0 + timedelta(hours=6))
-    shipped = sql(url, "SELECT shipped_ts FROM customer_order WHERE order_id = 'M20261201-01'")[0][0]
+    shipped = sql(url, f"SELECT shipped_ts FROM customer_order WHERE order_id = '{OID}-01'")[0][0]
     assert shipped == CFG.factory_time(300 + 29 * 0.01)        # 30번째 합격품 검사 시각
     assert erp.free_stock(repo.order_goods())["A"] == 1
     svc.add_order(T0 + timedelta(hours=7), "고객사2", "A", 30, 3)  # 여유 1개를 먼저 쓴다 -> 29 x 1.02 = 30개 생산
-    o = sql(url, "SELECT allocated FROM customer_order WHERE order_id = 'M20261201-02'")[0][0]
+    o = sql(url, f"SELECT allocated FROM customer_order WHERE order_id = '{OID}-02'")[0][0]
     assert o == 1
-    assert sql(url, "SELECT sum(qty) FROM product_lot WHERE order_id = 'M20261201-02'")[0][0] == 30
+    assert sql(url, f"SELECT sum(qty) FROM product_lot WHERE order_id = '{OID}-02'")[0][0] == 30
 
 
 def test_shortfall_creates_makeup_lot(env):
     url, repo, cmd, svc = env
     svc.add_order(T0, "고객사1", "A", 30, 3)
     svc.tick(T0)
-    inspect_lot(url, "M20261201-01-L1", 31, fail=3, minute=300)   # 양품 28개 -> 2개 부족
+    inspect_lot(url, f"{OID}-01-L1", 31, fail=3, minute=300)   # 양품 28개 -> 2개 부족
     svc.tick(T0 + timedelta(hours=6))
     mk = sql(url, "SELECT lot_id, qty, kind FROM product_lot WHERE kind = 'makeup'")
-    assert mk == [("M20261201-01-R1", 3, "makeup")]               # 2 x 1.02 올림 = 3
+    assert mk == [(f"{OID}-01-R1", 3, "makeup")]               # 2 x 1.02 올림 = 3
     svc.tick(T0 + timedelta(hours=6, minutes=1))
     assert sql(url, "SELECT count(*) FROM product_lot WHERE kind = 'makeup'")[0][0] == 1   # 두 번 만들지 않는다
-    inspect_lot(url, "M20261201-01-R1", 3, fail=0, minute=600)
+    inspect_lot(url, f"{OID}-01-R1", 3, fail=0, minute=600)
     svc.tick(T0 + timedelta(hours=11))
-    assert sql(url, "SELECT shipped_ts FROM customer_order WHERE order_id = 'M20261201-01'")[0][0] ==         CFG.factory_time(600 + 0.01)                              # 보충 LOT 2번째 합격품(28 + 2 = 30)
+    assert sql(url, f"SELECT shipped_ts FROM customer_order WHERE order_id = '{OID}-01'")[0][0] ==         CFG.factory_time(600 + 0.01)                              # 보충 LOT 2번째 합격품(28 + 2 = 30)
 
 
 def test_broken_machine_is_skipped_for_new_lots(env):
@@ -189,8 +190,8 @@ def test_forecast_shows_breakdown_as_delay_cause(env):
     svc.add_order(T0, "고객사1", "A", 30, 3)
     svc.tick(T0)
     mill = sql(url, "SELECT machine_id FROM work_order WHERE process = '밀링'")[0][0]
-    before = svc.order_forecasts(T0)["M20261201-01"].end
+    before = svc.order_forecasts(T0)[f"{OID}-01"].end
     event(url, 1, mill, "state", state="BREAKDOWN", cause="bearing")
-    after = svc.order_forecasts(T0 + timedelta(minutes=1))["M20261201-01"]
+    after = svc.order_forecasts(T0 + timedelta(minutes=1))[f"{OID}-01"]
     assert after.end > before
     assert after.wait.kind == "breakdown" and after.wait.where == mill

@@ -13,6 +13,7 @@ from typing import Callable
 from simulator.core import ShiftCalendar
 
 BREAKDOWN = "BREAKDOWN"
+MAINT = "MAINT"
 SETUP = "SETUP"
 
 
@@ -21,7 +22,7 @@ class MachineNow:
     id: str
     state: str | None
     since: float                 # 지금 상태가 시작된 시각(분)
-    cause: str | None = None     # 고장 원인 (state가 BREAKDOWN일 때)
+    cause: str | None = None     # 고장 원인(BREAKDOWN) 또는 보전 대상(MAINT)
     product: str | None = None   # 마지막으로 셋업한 제품
 
 
@@ -41,7 +42,7 @@ class OpenWo:
 
 @dataclass(frozen=True)
 class Wait:
-    kind: str                # breakdown(고장 수리 대기) | queue(대기열) | material(자재 입고 대기)
+    kind: str                # breakdown(고장 수리 대기) | maintenance(계획 보전 대기) | queue(대기열) | material(자재 입고 대기)
     where: str               # 설비 ID 또는 자재 이름
     minutes: float
 
@@ -58,7 +59,7 @@ class Forecast:
     wo: dict[str, WoForecast] = field(default_factory=dict)
     machine_free: dict[str, float] = field(default_factory=dict)       # 대기열이 다 끝나는 시각
     machine_product: dict[str, str | None] = field(default_factory=dict)
-    repair_until: dict[str, float] = field(default_factory=dict)       # 고장 중인 설비의 수리 완료 예상
+    repair_until: dict[str, float] = field(default_factory=dict)       # 고장·보전 중인 설비가 다시 도는 예상 시각
     machine_work: dict[str, float] = field(default_factory=dict)       # 남은 작업 시간(가공 + 셋업 + 남은 수리, 분)
 
     def lot_end(self, lot_wos: list[str]) -> float | None:
@@ -69,15 +70,17 @@ class Forecast:
 def forecast(now: float, machines: list[MachineNow], wos: list[OpenWo], cal: ShiftCalendar,
              std_time: Callable[[str, str], float], process_of: dict[str, str], setup_est: float,
              repair_est: dict[str, float]) -> Forecast:
-    """wos는 설비가 받은 순서(하달 순서)대로 준다."""
+    """wos는 설비가 받은 순서(하달 순서)대로 준다.
+    repair_est: 고장 원인별 평균 수리 시간(분). 계획 보전은 "maint_<대상>" 키로 보전 시간을 준다."""
     out = Forecast()
     avail: dict[str, float] = {}
     product: dict[str, str | None] = {}
     down_since: dict[str, float] = {}
     for m in machines:
         t = now
-        if m.state == BREAKDOWN:
-            t = max(now, m.since + repair_est.get(m.cause or "", 0.0))
+        if m.state in (BREAKDOWN, MAINT):
+            key = (m.cause or "") if m.state == BREAKDOWN else f"maint_{m.cause}"
+            t = max(now, m.since + repair_est.get(key, 0.0))
             out.repair_until[m.id] = t
             down_since[m.id] = m.since
         avail[m.id], product[m.id] = t, m.product
@@ -134,7 +137,7 @@ def forecast(now: float, machines: list[MachineNow], wos: list[OpenWo], cal: Shi
         rep = out.repair_until.get(m)
         down = min(start, rep) - max(r, down_since[m]) if rep is not None else 0.0
         if down > 1e-6:
-            wait = Wait("breakdown", m, down)
+            wait = Wait("maintenance" if st and st.state == MAINT else "breakdown", m, down)
         elif waited > 1e-6:
             wait = Wait("queue", m, waited)
         out.wo[w.wo_id] = WoForecast(start, end, wait)

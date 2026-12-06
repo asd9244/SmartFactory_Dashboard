@@ -36,6 +36,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
 4. 상태를 확인한다.
    - `docker compose -p sf-check config --services`로 서비스 목록을 읽는다.
    - `docker compose -p sf-check ps -a`로 서비스마다 상태를 본다. 모두 running이어야 하고, healthcheck가 있으면 healthy여야 한다. 다시 시작한 횟수가 있으면 적는다.
+   - 한 번 돌고 끝나는 단계(compose에서 `restart: "no"`인 서비스, 예: 과거 데이터 생성)는 running이 아니라 exited(0)이어야 한다. 로그 마지막 줄에 "완료"가 있는지 본다. 이 단계 때문에 처음 띄우는 데 몇 분 걸린다.
    - 1분쯤 기다린 뒤 `docker compose -p sf-check logs --no-color`에서 `error`, `Traceback`, `exception`을 찾아(대소문자 무시) 서비스별로 적는다.
 5. 데이터가 끝까지 흐르는지 본다.
    - backend: `/api/health`가 200인지. 그 밖의 GET API(backend 코드에서 목록을 읽는다)가 오류 없이 응답하는지. 필수 값(경로의 설비 ID, `metric` 같은 쿼리 값)은 코드와 다른 API 응답에서 읽어 채운다. 빠뜨리면 422가 나는데 그건 점검 실수다.
@@ -43,6 +44,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
    - 실시간 연결: backend 코드에서 WebSocket 경로를 읽어, 화면 포트를 거쳐 붙는다. 3초 동안 메시지를 1개 이상 받는지 본다. 예: `node -e "const ws=new WebSocket('ws://localhost:<화면 포트><경로>');let n=0;ws.onmessage=()=>n++;setTimeout(()=>{console.log(n);process.exit(0)},3000)"`
    - 제어 명령: backend 코드에서 고장 넣기 POST를 찾아 설비 하나에 돌발 고장을 보낸다(점검용 프로젝트라 공장 데이터에 영향 없음). 2초 안에 설비 상태 API에서 그 설비가 고장 상태로 바뀌는지 본다. 수리가 공장 시간 1~3시간이라 오래 기다리면 이미 수리가 끝나 있다.
    - DB: `docker compose -p sf-check exec db psql -U factory -d factory -c "\dt"`로 표 목록을 읽는다. 행이 쌓여야 하는 표(센서, 이벤트처럼 시간이 붙은 표)는 30초 간격으로 행 수를 두 번 세서 늘어나는지 본다.
+   - 예지보전: `/api/pdm`의 `enabled`가 true이고, 30초 뒤 DB에서 실시간 기간(설정의 start_time 이후) 점수 줄이 늘어나는지 본다.
    - 이어 돌리기: `/api/clock`의 공장 시각을 적고 `docker compose -p sf-check restart simulator`. 20초 뒤 공장 시각이 적은 시각보다 뒤인지(시작 시각으로 돌아가지 않았는지), 시뮬레이터 로그에 "이어 돌리기"가 있는지 본다.
 6. 정리한다.
    - `docker compose -p sf-check down -v`

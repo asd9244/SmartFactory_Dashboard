@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-PLANNED_STOPS = ("HANDOVER", "OFF")   # 계획 정지: 계획 가동 시간에서 뺀다(결정 0006)
+PLANNED_STOPS = ("HANDOVER", "OFF", "MAINT")   # 계획 정지(인수인계, 비근무, 계획 보전): 계획 가동 시간에서 뺀다(결정 0006)
 RUN = "RUN"
 
 

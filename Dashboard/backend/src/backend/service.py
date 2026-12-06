@@ -40,6 +40,7 @@ class MesService:
         self.process_of = {m.id: m.process for m in cfg.machines}
         faults = cfg.raw.get("faults") or {}
         self.repair_est = {k: sum(v["repair_hours"]) / 2 * 60 for k, v in faults.items() if "repair_hours" in v}
+        self.repair_est |= {f"maint_{k}": v["hours"] * 60 for k, v in (faults.get("maintenance") or {}).items()}
         self._next_day = 0        # 아직 주문을 내지 않은 첫 날(재시작하면 0부터 다시 확인)
         self._stock_ready = False
         self._lock = threading.Lock()   # MES 주기와 화면의 주문 추가가 겹치지 않게
