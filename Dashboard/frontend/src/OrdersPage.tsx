@@ -5,6 +5,7 @@ import { Margin } from "./MainPage";
 import { formatShort } from "./time";
 import { usePoll } from "./usePoll";
 
+const ORDER_ROWS = 10;   // 주문 표는 처음에 최근 주문 이만큼만 보여 준다(아래 칸이 보이게)
 const POLL_MS = 3000;
 const won = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${Math.round(v).toLocaleString("ko-KR")}원`);
 
@@ -13,6 +14,9 @@ export function OrdersPage() {
   const orders = usePoll(() => api.orders(200), POLL_MS);
   const stock = usePoll(() => api.stock(), POLL_MS);
   const [days, setDays] = useState(7);
+  const [allOrders, setAllOrders] = useState(false);
+  const orderRows = orders.data ?? [];
+  const shown = allOrders ? orderRows : orderRows.slice(0, ORDER_ROWS);
   const costs = usePoll(() => api.costs(days), POLL_MS * 2, [days]);
   const error = orders.error ?? stock.error ?? costs.error;
 
@@ -33,7 +37,7 @@ export function OrdersPage() {
                 <th className="num">여유</th><th>늦는 이유</th></tr>
             </thead>
             <tbody>
-              {(orders.data ?? []).map((o) => (
+              {shown.map((o) => (
                 <tr key={o.order_id}>
                   <td className="mono">{o.order_id}{o.source === "manual" && <span className="muted small"> 추가</span>}</td>
                   <td>{o.customer}</td>
@@ -54,6 +58,12 @@ export function OrdersPage() {
             </tbody>
           </table>
         </div>
+        {orderRows.length > ORDER_ROWS && (
+          <button className="secondary" style={{ marginTop: 14 }} aria-expanded={allOrders}
+                  onClick={() => setAllOrders(!allOrders)}>
+            {allOrders ? `최근 ${ORDER_ROWS}건만 보기` : `${orderRows.length}건 모두 보기`}
+          </button>
+        )}
       </section>
 
       <div className="grid2" style={{ marginTop: 16 }}>
