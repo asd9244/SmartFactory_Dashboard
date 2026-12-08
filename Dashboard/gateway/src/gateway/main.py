@@ -116,6 +116,8 @@ async def run(cfg: FactoryConfig, endpoint: str, publish: Publish, stop: asyncio
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("asyncua").setLevel(logging.WARNING)
+    # 연결이 끊기면 라이브러리가 Traceback을 남긴다. 끊김은 아래 run()이 경고 한 줄로 남기고 다시 붙으므로 끈다
+    logging.getLogger("asyncua.client.ua_session").setLevel(logging.CRITICAL)
     cfg = config.load()
     endpoint = os.environ.get("OPCUA_ENDPOINT", "opc.tcp://localhost:4840/factory/")
     mq = connect(os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")), "edge-gateway")
