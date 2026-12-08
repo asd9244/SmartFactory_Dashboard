@@ -1,0 +1,17 @@
+[project]
+name = "gateway"
+version = "0.1.0"
+description = "엣지 게이트웨이: OPC UA(설비) -> MQTT"
+requires-python = ">=3.12"
+dependencies = [
+    "simulator",
+    "asyncua>=1.1",
+    "paho-mqtt>=2.1",
+]
+
+[tool.uv.sources]
+simulator = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

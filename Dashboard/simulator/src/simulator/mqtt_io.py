@@ -115,13 +115,15 @@ class MqttSink:
         self.sensor_published += 1
         self._pub(machine_topic(self.cfg, r.machine, r.metric), {"ts": self._ts(r.t), "value": r.value}, QOS_SENSOR)
 
+    def event_payload(self, e: MachineEvent) -> dict:
+        """설비 사건 내용. 이벤트 고유 번호는 지금 순번(_event_seq). OPC UA 경로도 같은 내용을 보낸다."""
+        return {"ts": self._ts(e.t), "event_id": f"{self.run_id}-{self._event_seq}", "type": e.type, **e.data}
+
     def event(self, e: MachineEvent) -> None:
         self._event_seq += 1
         if e.t < self.mute_before:
             return
-        self._pub(machine_topic(self.cfg, e.machine, "event"),
-                  {"ts": self._ts(e.t), "event_id": f"{self.run_id}-{self._event_seq}", "type": e.type, **e.data},
-                  QOS_EVENT)
+        self._pub(machine_topic(self.cfg, e.machine, "event"), self.event_payload(e), QOS_EVENT)
 
     def truth(self, t: Truth) -> None:
         if t.t < self.mute_before:

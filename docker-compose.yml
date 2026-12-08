@@ -92,10 +92,33 @@ services:
     volumes:  # 공통 설정의 volumes를 덮어쓰므로 설정 폴더도 다시 적는다
       - ./Dashboard/config:/config:ro
       - simstate:/state
+    # 6일차: 설비 데이터를 OPC UA 서버(4840)로 낸다. 밖에서 OPC UA 클라이언트(예: UaExpert)로 볼 수 있게 연다
+    ports: ["4840:4840"]
     depends_on:
       broker: {condition: service_healthy}
       collector: {condition: service_healthy}
       history: {condition: service_completed_successfully}
+
+  # 엣지 게이트웨이(6일차, 결정 0026): 시뮬레이터의 OPC UA에서 센서값·설비 사건을 읽어 MQTT로 낸다(토픽은 전과 같다).
+  # 시뮬레이터는 게이트웨이가 구독할 때까지 기다렸다가 공장을 시작한다
+  edge-gateway:
+    <<: *python
+    build:
+      context: ./Dashboard
+      dockerfile: docker/python.Dockerfile
+      args: {PACKAGE: gateway}
+    command: ["python", "-m", "gateway.main"]
+    environment:
+      <<: *pyenv
+      OPCUA_ENDPOINT: opc.tcp://simulator:4840/factory/
+    depends_on:
+      broker: {condition: service_healthy}
+      collector: {condition: service_healthy}
+      simulator: {condition: service_started}
+    healthcheck:   # 구독을 마치면 준비 완료
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      retries: 60
 
   backend:
     <<: *python

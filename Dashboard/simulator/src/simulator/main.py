@@ -9,6 +9,7 @@ import threading
 import time
 
 from . import config
+from . import opcua_io
 from .core import Factory
 from .journal import Journal, config_fingerprint, replay
 from .mqtt_io import (MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, snapshot_cmd_topic,
@@ -25,7 +26,14 @@ def main() -> None:
     # 저널이 있으면 시뮬레이터가 꺼져 있던 동안의 작업지시를 브로커가 모아 두도록 고정 세션으로 붙는다.
     # 붙는 것(start)은 수신 함수를 단 뒤에 한다
     client = make_client("simulator", clean_session=not state_dir)
-    sink = MqttSink(client, cfg)
+    ua_server = None
+    if opcua_io.settings(cfg).get("enabled", False):
+        # 6일차(결정 0026): 센서값·설비 사건은 OPC UA 서버로. 엣지 게이트웨이가 읽어 MQTT로 낸다
+        ua_server = opcua_io.OpcUaServer(cfg)
+        ua_server.start()
+        sink = opcua_io.OpcUaSink(client, cfg, ua_server)
+    else:
+        sink = MqttSink(client, cfg)
     speed = float(os.environ.get("SIM_SPEED") or cfg.speed_default)
 
     journal = None
@@ -123,12 +131,21 @@ def main() -> None:
     client.on_connect = lambda c, *_: c.subscribe(subs)  # 브로커가 재시작돼 다시 붙어도 구독을 되살린다
     start(client, os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")))
 
+    if ua_server:
+        # 게이트웨이가 구독하기 전에 낸 값은 아무도 받지 않는다(1일차에 수집기 준비를 기다린 것과 같은 이유)
+        wait = float(opcua_io.settings(cfg).get("wait_subscriber_s", 60))
+        if not ua_server.wait_for_subscriber(wait, min_items=len(cfg.machines)):
+            log.warning("엣지 게이트웨이가 %g초 안에 구독하지 않음: 그냥 시작한다(그동안의 센서·사건은 잃는다)", wait)
+
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     log.info("시작: 설비 %d대, 배속 %s, 시드 %s%s", len(cfg.machines), runner.speed, cfg.seed,
              " (멈춘 채로)" if runner.paused else "")
     runner.run(stop)
+    if ua_server:
+        ua_server.flush()
+        ua_server.stop()
     if journal:
         journal.close()
     client.loop_stop()

@@ -194,3 +194,13 @@ twin:
   extra_machine: {id: G-02, process: 연마}   # "연마기 +1대" 조건에서 늘리는 설비
   snapshot_timeout_s: 15    # 시뮬레이터에 상태 요약을 요청하고 이 초까지 기다린다
   catchup_timeout_s: 20     # 수집기가 요약 시각까지 DB에 다 쓸 때까지 이 초까지 기다린다
+
+# 설비 데이터 수집 경로(6일차, 결정 0026): 시뮬레이터 = OPC UA 서버(설비 계기판), edge-gateway = 읽어서 MQTT로 내는 기록원.
+# 센서값과 설비 사건만 이 길로 간다. 공장 시각·정답 표·명령은 MQTT 직접. 공장 결과에는 영향이 없다(설정 지문에서 뺀다)
+opcua:
+  enabled: true             # false면 5일차까지처럼 시뮬레이터가 MQTT로 직접 보낸다(비교·문제 해결용)
+  endpoint: opc.tcp://0.0.0.0:4840/factory/   # 시뮬레이터가 여는 주소(게이트웨이는 OPCUA_ENDPOINT 환경 변수로 붙는다)
+  namespace: urn:smartfactory:cnc
+  publish_ms: 100           # 게이트웨이 구독의 발행 주기
+  queue_size: 1000          # 구독 큐. 최대 배속에서 발행 주기 동안 변수 하나에 쌓이는 값(약 6개)보다 넉넉히
+  wait_subscriber_s: 60     # 시뮬레이터는 게이트웨이가 구독할 때까지 이 초까지 기다렸다가 시작한다

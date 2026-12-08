@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["simulator", "collector", "backend", "ml"]
+members = ["simulator", "collector", "backend", "ml", "gateway"]
 
 [dependency-groups]
 dev = [

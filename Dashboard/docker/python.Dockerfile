@@ -1,4 +1,4 @@
-# Python 서비스 공용 이미지. PACKAGE에 simulator / collector / backend를 넣는다(backend는 ml을 포함, history 단계도 backend 이미지).
+# Python 서비스 공용 이미지. PACKAGE에 simulator / collector / backend / gateway를 넣는다(backend는 ml을 포함, history 단계도 backend 이미지).
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 ARG PACKAGE
 WORKDIR /app
@@ -9,10 +9,12 @@ COPY simulator/pyproject.toml simulator/
 COPY collector/pyproject.toml collector/
 COPY backend/pyproject.toml backend/
 COPY ml/pyproject.toml ml/
+COPY gateway/pyproject.toml gateway/
 RUN uv sync --frozen --no-dev --package ${PACKAGE} --no-install-workspace
 COPY simulator simulator
 COPY collector collector
 COPY backend backend
 COPY ml ml
+COPY gateway gateway
 RUN uv sync --frozen --no-dev --package ${PACKAGE}
 ENV PATH="/app/.venv/bin:$PATH"
