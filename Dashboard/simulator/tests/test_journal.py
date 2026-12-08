@@ -136,3 +136,10 @@ def test_pause_state_is_restored(tmp_path):
     j2.pause(False)
     j2.close()
     assert not Journal(tmp_path, FP).restored.paused
+
+
+def test_fingerprint_ignores_twin_settings():
+    """디지털 트윈 설정(시뮬레이터가 읽지 않음)을 바꿔도 이어 돌리기 지문은 같다."""
+    raw = {k: v for k, v in CFG.raw.items() if k != "twin"}
+    assert config_fingerprint(raw) == config_fingerprint({**raw, "twin": {"tick_min": 99}})
+    assert config_fingerprint(raw) != config_fingerprint({**raw, "seed": raw["seed"] + 1})

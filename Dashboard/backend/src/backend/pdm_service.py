@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import heapq
 import json
 import logging
@@ -57,6 +58,18 @@ class PdmService:
         self.meta = json.loads(meta.read_text(encoding="utf-8")) if meta.exists() else {}
         self.scorers = {m.id: MachineScorer(self.model, m.id) for m in self.cfg.machines}
         self.builder = HourlyBuilder.for_config(self.cfg, on_row=self._row)
+
+    def export_state(self) -> tuple | None:
+        """디지털 트윈용: 지금까지 센 특징·점수 상태의 복사본(builder, scorers). 모델은 복사하지 않고 같이 쓴다."""
+        with self._lock:
+            if not self.enabled or self.last_ts is None:
+                return None
+            b, cb = self.builder, self.builder.on_row
+            b.on_row = None       # 실시간 서비스(DB 연결 포함)까지 복사하지 않게
+            try:
+                return copy.deepcopy((b, self.scorers), {id(self.model): self.model})
+            finally:
+                b.on_row = cb
 
     def _row(self, row) -> None:
         self.builder.rows.clear()   # 실시간은 줄을 모아 둘 필요가 없다

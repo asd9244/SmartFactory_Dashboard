@@ -11,7 +11,8 @@ import time
 from . import config
 from .core import Factory
 from .journal import Journal, config_fingerprint, replay
-from .mqtt_io import MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, start, speed_cmd_topic, workorder_cmd_topic
+from .mqtt_io import (MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, snapshot_cmd_topic,
+                      snapshot_topic, speed_cmd_topic, start, workorder_cmd_topic)
 from .runner import RealtimeRunner
 
 log = logging.getLogger("simulator")
@@ -101,9 +102,24 @@ def main() -> None:
         except (ValueError, KeyError, TypeError) as e:
             log.warning("잘못된 고장 명령 %r: %s", msg.payload[:200], e)
 
+    def on_snapshot(_c, _u, msg):
+        """디지털 트윈: 다음 1분 경계에서 지금 상태 요약을 보낸다(결정 0025). 저널에는 적지 않는다(공장을 바꾸지 않음)."""
+        try:
+            req = str(json.loads(msg.payload)["req"])
+        except (ValueError, KeyError, TypeError) as e:
+            log.warning("잘못된 상태 요약 요청 %r: %s", msg.payload[:200], e)
+            return
+
+        def reply(f: Factory) -> None:
+            body = {"req": req, "run_id": sink.run_id, "snapshot": f.snapshot()}
+            client.publish(snapshot_topic(cfg), json.dumps(body, ensure_ascii=False, allow_nan=False), qos=1)
+        runner.call(reply)
+
     client.message_callback_add(workorder_cmd_topic(cfg), on_workorder)
     client.message_callback_add(fault_cmd_topic(cfg), on_fault)
-    subs = [(speed_cmd_topic(cfg), 1), (workorder_cmd_topic(cfg), 1), (fault_cmd_topic(cfg), 1)]
+    client.message_callback_add(snapshot_cmd_topic(cfg), on_snapshot)
+    subs = [(speed_cmd_topic(cfg), 1), (workorder_cmd_topic(cfg), 1), (fault_cmd_topic(cfg), 1),
+            (snapshot_cmd_topic(cfg), 0)]
     client.on_connect = lambda c, *_: c.subscribe(subs)  # 브로커가 재시작돼 다시 붙어도 구독을 되살린다
     start(client, os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")))
 

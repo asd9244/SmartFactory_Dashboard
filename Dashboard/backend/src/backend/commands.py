@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import uuid
 from typing import Protocol
 
 import paho.mqtt.client as mqtt
@@ -18,11 +20,17 @@ class Commander(Protocol):
 
 
 class MqttCommander:
-    def __init__(self, host: str, port: int, speed_topic: str, workorder_topic, fault_topic: str = "") -> None:
+    def __init__(self, host: str, port: int, speed_topic: str, workorder_topic, fault_topic: str = "",
+                 snapshot_cmd_topic: str = "", snapshot_topic: str = "") -> None:
         self.speed_topic = speed_topic
         self.fault_topic = fault_topic
         self.workorder_topic = workorder_topic   # 설비 ID -> 토픽
+        self.snapshot_cmd_topic, self.snapshot_topic = snapshot_cmd_topic, snapshot_topic
+        self._waiting: dict[str, list] = {}      # 요청 ID -> [Event, 답]
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="backend")
+        if snapshot_topic:
+            self.client.message_callback_add(snapshot_topic, self._on_snapshot)
+            self.client.on_connect = lambda c, *_: c.subscribe(snapshot_topic, qos=1)   # 다시 붙어도 구독을 되살린다
         self.client.connect_async(host, port, keepalive=30)  # 브로커가 늦게 떠도 알아서 다시 붙는다
         self.client.loop_start()
 
@@ -48,6 +56,28 @@ class MqttCommander:
     def send_fault(self, payload: dict) -> None:
         """제어 화면의 고장·조짐 명령."""
         self._publish(self.fault_topic, payload)
+
+    def _on_snapshot(self, _c, _u, msg) -> None:
+        try:
+            body = json.loads(msg.payload)
+        except ValueError:
+            return
+        w = self._waiting.get(str(body.get("req")))
+        if w:
+            w[1] = body
+            w[0].set()
+
+    def request_snapshot(self, timeout: float) -> dict:
+        """디지털 트윈: 시뮬레이터에 지금 상태 요약을 요청하고 답을 기다린다. 못 받으면 TimeoutError."""
+        req = uuid.uuid4().hex[:12]
+        w = self._waiting[req] = [threading.Event(), None]
+        try:
+            self._publish(self.snapshot_cmd_topic, {"req": req})
+            if not w[0].wait(timeout):
+                raise TimeoutError(f"시뮬레이터가 {timeout:g}초 안에 상태 요약을 보내지 않음")
+            return w[1]
+        finally:
+            self._waiting.pop(req, None)
 
     def close(self) -> None:
         self.client.loop_stop()

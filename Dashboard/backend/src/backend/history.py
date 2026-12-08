@@ -100,14 +100,25 @@ def simulate(cfg: FactoryConfig, days: float, sinks=(), policy: Policy | None = 
     commander = DirectCommander(factory)
     mes = MesService(cfg, repo, commander)
     end = days * 1440
-    t, last_day = 0.0, -1
+    last_day = [-1]
+
+    def daily(t: float) -> None:
+        if progress and int(t // 1440) != last_day[0]:
+            last_day[0] = int(t // 1440)
+            progress(t)
+    advance(cfg, factory, mes, commander, end, tick, policy, daily)
+    return HistoryRun(cfg, repo, factory, commander, end)
+
+
+def advance(cfg: FactoryConfig, factory: Factory, mes: MesService, commander: DirectCommander, end: float,
+            tick: float, policy: Policy | None = None, progress: Callable[[float], None] | None = None) -> None:
+    """공장을 end(공장 분)까지 tick분씩 돌리고, 매번 MES와 보전 정책을 부른다. 과거 데이터 생성과 디지털 트윈이 같이 쓴다."""
+    t = factory.now
     while t < end - 1e-9:
         t = min(t + tick, end)
         factory.run_until(t)
         mes.tick(cfg.factory_time(t))
         if policy:
             policy.on_tick(t, factory, commander.command)
-        if progress and int(t // 1440) != last_day:
-            last_day = int(t // 1440)
+        if progress:
             progress(t)
-    return HistoryRun(cfg, repo, factory, commander, end)

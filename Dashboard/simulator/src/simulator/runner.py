@@ -1,6 +1,7 @@
 """시뮬레이터 핵심을 현실 시간에 맞춰 돌리는 구동부. 입출력은 콜백으로 받는다."""
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -9,6 +10,7 @@ from typing import Callable
 from .core import Factory, FaultCommand, WorkOrder
 
 Command = WorkOrder | FaultCommand
+log = logging.getLogger(__name__)
 
 
 def apply(factory: Factory, item: Command) -> bool:
@@ -33,6 +35,22 @@ class RealtimeRunner:
         self._speed = self._check(speed)
         self._rebase = True
         self._inbox: queue.Queue[Command] = queue.Queue()
+        self._calls: queue.Queue[Callable[[Factory], None]] = queue.Queue()
+
+    def call(self, fn: Callable[[Factory], None]) -> None:
+        """공장 스레드에서 fn(factory)를 부른다(다음 1분 경계, 멈춰 있어도). 상태 요약(디지털 트윈)에 쓴다."""
+        self._calls.put(fn)
+
+    def _run_calls(self) -> None:
+        while True:
+            try:
+                fn = self._calls.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                fn(self.factory)
+            except Exception:   # 요청 하나가 실패해도 공장은 계속 돈다
+                log.exception("공장 스레드 호출 실패")
 
     def submit(self, item: Command) -> None:
         """작업지시나 고장 명령. 다른 스레드(MQTT 수신)에서 불러도 된다. 다음 1분 경계에서 공장에 넣는다."""
@@ -94,6 +112,7 @@ class RealtimeRunner:
                 if not paused and self._rebase:
                     ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
                 speed = self._speed
+            self._run_calls()
             if paused:
                 if self.on_pause:
                     self.on_pause(self.factory.now)

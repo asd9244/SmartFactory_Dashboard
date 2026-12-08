@@ -509,3 +509,49 @@ WHERE level > prev AND ts > %s ORDER BY ts DESC""", (machine_id, since))
             "SELECT ts, data->>'state' AS state FROM machine_event WHERE machine_id = %s AND event_type = 'state' "
             "AND ts > %s AND ts <= %s ORDER BY ts", (machine_id, t0, t1))
         return (before["state"] if before else None), changes
+
+    # ---- 디지털 트윈(6일차, 결정 0025) ----
+    def twin_rows(self, cut: datetime) -> dict:
+        """cut(공장 시각)까지의 ERP·MES 표와 이벤트에서 센 진행 상황. 트윈의 메모리 저장소(MemRepo)에 싣는다.
+        이벤트는 cut 전(<)까지: 시뮬레이터 요약은 cut 시각의 사건을 아직 처리하기 전 상태다."""
+        with self.pool.connection() as conn:
+            conn.row_factory = dict_row
+            q = lambda sql, a=(): conn.execute(sql, a).fetchall()   # noqa: E731
+            return {
+                "orders": q("SELECT * FROM customer_order WHERE created_ts <= %s", (cut,)),
+                "purchases": q("SELECT * FROM purchase_order WHERE ordered_ts <= %s", (cut,)),
+                "lots": q("SELECT * FROM product_lot WHERE created_ts <= %s", (cut,)),
+                "wos": q("SELECT * FROM work_order WHERE created_ts <= %s", (cut,)),
+                "wo_prog": q("""
+SELECT wo_id, count(*) FILTER (WHERE event_type = 'part_done') AS produced,
+       bool_or(event_type = 'wo_start') AS started, min(ts) FILTER (WHERE event_type = 'wo_done') AS done_ts
+FROM machine_event WHERE wo_id IS NOT NULL AND ts < %s AND event_type IN ('part_done', 'wo_start', 'wo_done')
+GROUP BY wo_id""", (cut,)),
+                "lot_insp": q("""
+SELECT lot_id, count(*) AS n, count(*) FILTER (WHERE (data->>'pass')::boolean) AS good, max(ts) AS last_ts
+FROM machine_event WHERE event_type = 'part_done' AND data ? 'pass' AND ts < %s GROUP BY lot_id""", (cut,)),
+                "pass_ts": q("""
+SELECT l.order_id, e.ts FROM machine_event e JOIN product_lot l USING (lot_id)
+JOIN customer_order o ON o.order_id = l.order_id
+WHERE e.event_type = 'part_done' AND (e.data->>'pass')::boolean AND e.ts < %s
+  AND (o.shipped_ts IS NULL OR o.shipped_ts > %s)""", (cut, cut)),
+                "states": q("""
+SELECT DISTINCT ON (machine_id) machine_id, ts, data->>'state' AS state, data->>'cause' AS cause
+FROM machine_event WHERE event_type = 'state' AND ts < %s ORDER BY machine_id, ts DESC""", (cut,)),
+                "products": q("""
+SELECT DISTINCT ON (e.machine_id) e.machine_id, w.product FROM machine_event e JOIN work_order w USING (wo_id)
+WHERE e.event_type = 'wo_start' AND e.ts < %s ORDER BY e.machine_id, e.ts DESC""", (cut,)),
+                # 예방보전 시간계: 설비·부품별 마지막 교체(없으면 첫 이벤트) 뒤 상태 변화
+                "replaced": q("""
+SELECT machine_id, min(ts) AS first,
+       max(ts) FILTER (WHERE (event_type = 'repaired' AND data->>'cause' = 'bearing')
+                          OR (event_type = 'maintained' AND data->>'kind' = 'bearing')) AS bearing,
+       max(ts) FILTER (WHERE (event_type = 'repaired' AND data->>'cause' = 'cooling')
+                          OR (event_type = 'maintained' AND data->>'kind' = 'cooling')) AS cooling
+FROM machine_event WHERE ts < %s GROUP BY machine_id""", (cut,)),
+            }
+
+    def state_changes_since(self, machine_id: str, t0: datetime, t1: datetime) -> list[tuple[datetime, str]]:
+        return [(r["ts"], r["state"]) for r in self._all(
+            "SELECT ts, data->>'state' AS state FROM machine_event WHERE machine_id = %s AND event_type = 'state' "
+            "AND ts > %s AND ts <= %s ORDER BY ts", (machine_id, t0, t1))]

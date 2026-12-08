@@ -30,6 +30,15 @@ def speed_cmd_topic(cfg: FactoryConfig) -> str:
     return f"factory/{cfg.uns['site']}/sim/cmd/speed"
 
 
+def snapshot_cmd_topic(cfg: FactoryConfig) -> str:
+    """디지털 트윈: 지금 상태 요약 요청 {"req": ID}. 답은 snapshot_topic으로."""
+    return f"factory/{cfg.uns['site']}/sim/cmd/snapshot"
+
+
+def snapshot_topic(cfg: FactoryConfig) -> str:
+    return f"factory/{cfg.uns['site']}/sim/snapshot"
+
+
 def truth_topic(cfg: FactoryConfig) -> str:
     return f"factory/{cfg.uns['site']}/sim/truth"
 

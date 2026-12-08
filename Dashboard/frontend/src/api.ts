@@ -147,6 +147,23 @@ export type FlowOrderDetail = {
                      steps: FlowStep[] })[];
 };
 
+// 디지털 트윈 실험(6일차, 결정 0025)
+export type TwinCondition = { id?: string; label: string; machines: number; policy: string; scheduling: string };
+export type TwinOptions = { days_options: number[]; conditions: TwinCondition[]; baseline: TwinCondition };
+export type TwinResult = {
+  condition: TwinCondition;
+  good: number; inspected: number; shipped_orders: number;
+  due_orders: number; on_time: number; on_time_rate: number | null;
+  oee_avg: number | null; oee_by_machine: Record<string, number | null>;
+  breakdowns: number; maintenances: number; breakdown_h: number; maint_h: number;
+};
+export type TwinJob = {
+  id: string; condition: string; days: number;
+  status: "queued" | "snapshot" | "running" | "done" | "error";
+  progress: number; started_at: string; snapshot_ts: string | null;
+  baseline: TwinResult | null; variant: TwinResult | null; error: string | null;
+};
+
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${res.status} ${path}`);
@@ -198,6 +215,9 @@ export const api = {
   schedule: (hoursBack = 24) => get<Gantt>(`/api/schedule?hours_back=${hoursBack}`),
   reschedule: () => post<{ queued: boolean }>("/api/schedule/run", {}),
   flow: () => get<FlowOverview>("/api/flow"),
+  twinOptions: () => get<TwinOptions>("/api/twin/options"),
+  twinRun: (condition: string, days: number) => post<{ id: string }>("/api/twin/runs", { condition, days }),
+  twinLatest: () => get<TwinJob | null>("/api/twin/runs/latest"),
   flowStage: (process: string) => get<FlowStageDetail>(`/api/flow/stage/${encodeURIComponent(process)}`),
   flowOrder: (orderId: string) => get<FlowOrderDetail>(`/api/flow/orders/${encodeURIComponent(orderId)}`),
   maintain: (machine: string, kind: string) =>

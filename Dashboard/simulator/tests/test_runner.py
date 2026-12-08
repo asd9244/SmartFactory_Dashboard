@@ -64,3 +64,18 @@ def test_pause_stops_factory_time_and_resume_continues():
     th.join()
     # 다시 흐른 뒤 멈춘 시간을 따라잡으려 몰아서 가지 않는다: 0.3초 x 배속 60 = 약 18분
     assert 5 < runner.factory.now - t_paused < 30
+
+
+def test_call_runs_in_factory_thread_even_when_paused():
+    """상태 요약 요청(디지털 트윈)은 멈춰 있어도 공장 스레드에서 처리한다."""
+    runner = RealtimeRunner(Factory(CFG, ListSink()), 60, CFG.speed_options, pause_heartbeat_s=0.01)
+    runner.set_paused(True)
+    got = []
+    runner.call(lambda f: got.append((threading.current_thread().name, f.snapshot()["t"])))
+    stop = threading.Event()
+    th = threading.Thread(target=runner.run, args=(stop,), name="factory")
+    th.start()
+    time.sleep(0.1)
+    stop.set()
+    th.join()
+    assert got == [("factory", 0)]

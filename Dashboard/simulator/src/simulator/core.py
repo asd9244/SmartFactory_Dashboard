@@ -175,6 +175,19 @@ class Lot:
     pieces: list[Piece] = field(default_factory=list)
 
 
+_INF_KEYS = {"tool_life", "until_random", "until_cooling"}
+
+
+def _num(v: Any) -> Any:
+    """JSON에 담을 수 있게: 무한대는 None."""
+    return None if isinstance(v, float) and math.isinf(v) else v
+
+
+def _wo_dict(w: WorkOrder) -> dict[str, Any]:
+    return {"wo_id": w.wo_id, "lot_id": w.lot_id, "seq": w.seq, "process": w.process, "machine": w.machine,
+            "product": w.product, "qty": w.qty, "material_lot": w.material_lot}
+
+
 class Machine:
     def __init__(self, factory: Factory, mc: MachineConfig, seed: int) -> None:
         self.f, self.mc = factory, mc
@@ -222,6 +235,11 @@ class Machine:
         self.has_cooling = bool(fc) and mc.process in fc["processes"]
         self.cool_active, self.cool_p, self.cool_rate = False, 0.0, 0.0
         self.until_cooling = self._next_cooling() if self.has_cooling else math.inf
+        # 디지털 트윈(결정 0025): 되살린 상태. 고장·보전 중이던 것과 가공하다 만 작업지시
+        self._down: tuple[str, str, float, float] | None = None   # (breakdown|maint, 원인, 끝나는 시각, 전체 분)
+        self._resume: tuple[str, str, float, float] | None = None  # (breakdown|maint, 원인, 남은 분, 전체 분)
+        self._skip: dict[str, int] = {}     # 작업지시 -> 이미 깎은 개수
+        self._cur_done = 0                  # 지금 작업지시에서 깎은 개수
         self.env.process(self._run())
         self.env.process(self._sensors())
 
@@ -355,7 +373,13 @@ class Machine:
         self._set_state(BREAKDOWN, cause=cause)
         self.sink.truth(Truth(self.env.now, "breakdown", {"machine": self.mc.id, "cause": cause,
                                                           "repair_min": round(repair, 2)}))
-        yield self.env.timeout(repair)
+        yield from self._repair(cause, repair, repair)
+
+    def _repair(self, cause: str, wait: float, repair: float):
+        """수리 중 wait분 기다린 뒤 원인을 되돌린다. repair는 이번 수리의 전체 시간."""
+        self._down = ("breakdown", cause, self.env.now + wait, repair)
+        yield self.env.timeout(wait)
+        self._down = None
         if cause == RANDOM:
             self.until_random = self.fault_rng.expovariate(1 / (self.faults["random"]["mtbf_hours"] * 60))
         elif cause == BEARING:
@@ -379,7 +403,12 @@ class Machine:
         self.sink.truth(Truth(self.env.now, "maintenance", {
             "machine": self.mc.id, "kind": kind,
             "remaining_hours": None if remain is None else round(remain, 2)}))
-        yield self.env.timeout(minutes)
+        yield from self._maint_wait(kind, minutes, minutes)
+
+    def _maint_wait(self, kind: str, wait: float, minutes: float):
+        self._down = ("maint", kind, self.env.now + wait, minutes)
+        yield self.env.timeout(wait)
+        self._down = None
         if kind == BEARING:
             self._new_bearing()
         elif self.cool_active:
@@ -416,6 +445,37 @@ class Machine:
         self.wake()
         return True
 
+    # ---- 디지털 트윈: 상태 요약과 되살리기(결정 0025) ----
+    _KEEP = ("product", "wear", "tool_life", "_over_reported", "until_stop", "until_random", "bearing_p",
+             "bearing_rate", "cool_active", "cool_p", "cool_rate", "until_cooling", "temp",
+             "pending_breakdown", "pending_maint")
+
+    def snapshot(self) -> dict[str, Any]:
+        """지금 상태 요약. 난수열 상태는 담지 않는다(트윈은 자기 시드로 앞으로를 뽑는다)."""
+        d: dict[str, Any] = {k: _num(getattr(self, k)) for k in self._KEEP}
+        d["queue"] = [_wo_dict(w) for w in self.queue]
+        d["current"] = _wo_dict(self.current_wo) if self.current_wo else None
+        d["current_done"] = self._cur_done if self.current_wo else 0
+        d["down"] = None
+        if self._down:
+            kind, cause, end, total = self._down
+            d["down"] = [kind, cause, max(0.0, end - self.env.now), total]
+        return d
+
+    def restore(self, d: dict[str, Any]) -> None:
+        """snapshot()으로 만든 요약을 넣는다. 공장을 돌리기 전에 부른다."""
+        for k in self._KEEP:
+            if k in d:
+                v = d[k]
+                setattr(self, k, math.inf if v is None and k in _INF_KEYS else v)
+        wos = ([WorkOrder(**d["current"])] if d.get("current") else []) + [WorkOrder(**w) for w in d.get("queue", [])]
+        if d.get("current") and d.get("current_done"):
+            self._skip[d["current"]["wo_id"]] = int(d["current_done"])
+        self.queue = wos
+        if d.get("down"):
+            kind, cause, left, total = d["down"]
+            self._resume = (kind, cause, float(left), float(total))
+
     # ---- 작업 ----
     def _next_ready(self) -> WorkOrder | None:
         """대기열에서 먼저 받은 순서대로, 앞 공정이 끝난 LOT의 작업지시."""
@@ -431,6 +491,16 @@ class Machine:
     def _run(self):
         env = self.env
         while True:
+            if self._resume:
+                kind, cause, left, total = self._resume
+                self._resume = None
+                if kind == "breakdown":
+                    self._set_state(BREAKDOWN, cause=cause)
+                    yield from self._repair(cause, left, total)
+                else:
+                    self._set_state(MAINT, cause=cause)
+                    yield from self._maint_wait(cause, left, total)
+                continue
             if self.pending_breakdown:
                 yield from self._breakdown(self.pending_breakdown)
                 continue
@@ -465,7 +535,8 @@ class Machine:
         std = self.cfg.std_time(wo.product, self.mc.process)
         tool = raw["tool"]
         base_rate = raw["defect"]["base_rate"].get(self.mc.process, 0.0)
-        for i in range(wo.qty):
+        self._cur_done = self._skip.pop(wo.wo_id, 0)
+        for i in range(self._cur_done, wo.qty):
             if self.pending_maint:
                 yield from self._maintain()
             if self.has_tool and self.wear >= tool["replace_every"]:
@@ -497,6 +568,7 @@ class Machine:
                         self._over_reported = True
                         self.sink.truth(Truth(self.env.now, "tool_over_limit", {
                             "machine": self.mc.id, "wear": round(self.wear, 2), "life": round(self.tool_life, 2)}))
+            self._cur_done = i + 1
             self._event("part_done", data)
         lot.steps_done = wo.seq
         self._event("wo_done", {"wo_id": wo.wo_id, "lot_id": wo.lot_id, "seq": wo.seq, "qty": wo.qty})
@@ -555,9 +627,9 @@ class Machine:
 class Factory:
     """공장 전체. submit으로 작업지시를 받고, run_until로 원하는 시각까지 진행한다."""
 
-    def __init__(self, cfg: FactoryConfig, sink: Sink, seed: int | None = None) -> None:
+    def __init__(self, cfg: FactoryConfig, sink: Sink, seed: int | None = None, start_t: float = 0.0) -> None:
         self.cfg, self.sink = cfg, sink
-        self.env = simpy.Environment()
+        self.env = simpy.Environment(initial_time=start_t)
         self.calendar = ShiftCalendar(cfg)
         s = cfg.seed if seed is None else seed
         self.lots: dict[str, Lot] = {}
@@ -593,6 +665,34 @@ class Factory:
             return False
         self._seen.add(cmd.cmd_id)
         return m.inject(cmd.kind)
+
+    def snapshot(self) -> dict[str, Any]:
+        """디지털 트윈용 지금 상태 요약(결정 0025): 설비별 상태와 아직 공정이 남은 LOT."""
+        last = len(self.cfg.processes)
+        lots = [{"lot_id": lt.lot_id, "product": lt.product, "qty": lt.qty, "steps_done": lt.steps_done,
+                 "defects": [[p.index, p.defect] for p in lt.pieces if p.defect]}
+                for lt in self.lots.values() if lt.steps_done < last]
+        return {"t": self.env.now, "machines": {m: mm.snapshot() for m, mm in self.machines.items()}, "lots": lots}
+
+    @classmethod
+    def from_snapshot(cls, cfg: FactoryConfig, sink: Sink, snap: dict[str, Any], seed: int | None = None) -> Factory:
+        """요약에서 공장을 다시 만든다. 요약에 없는 설비(예: 실험으로 늘린 설비)는 새 설비로 시작한다."""
+        f = cls(cfg, sink, seed, start_t=float(snap["t"]))
+        for d in snap.get("lots", []):
+            lot = Lot(d["lot_id"], d["product"], int(d["qty"]), int(d["steps_done"]),
+                      [Piece(i + 1) for i in range(int(d["qty"]))])
+            for idx, by in d.get("defects", []):
+                lot.pieces[int(idx) - 1].defect = by
+            f.lots[lot.lot_id] = lot
+        for m, d in snap.get("machines", {}).items():
+            if m in f.machines:
+                f.machines[m].restore(d)
+                for w in f.machines[m].queue:
+                    f._seen.add(w.wo_id)
+                    if w.lot_id not in f.lots:
+                        f.lots[w.lot_id] = Lot(w.lot_id, w.product, w.qty, w.seq - 1,
+                                               [Piece(i + 1) for i in range(w.qty)])
+        return f
 
     def notify(self) -> None:
         """LOT 공정이 끝났음을 모든 설비에 알린다(다음 공정이 시작할 수 있게)."""

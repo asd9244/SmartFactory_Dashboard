@@ -27,7 +27,11 @@ def _key(item: Command) -> str:
     return item.cmd_id if isinstance(item, FaultCommand) else item.wo_id
 
 
+NOT_SIMULATOR = ("twin",)   # 시뮬레이터가 읽지 않는 설정 절. 바꿔도 이어 돌린 결과가 같으므로 지문에서 뺀다
+
+
 def config_fingerprint(raw: dict) -> str:
+    raw = {k: v for k, v in raw.items() if k not in NOT_SIMULATOR}
     return hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

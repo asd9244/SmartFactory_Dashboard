@@ -22,6 +22,7 @@ from .mes_api import router as mes_router
 from .pdm_api import router as pdm_router
 from .schedule_api import router as schedule_router
 from .flow_api import router as flow_router
+from .twin_api import router as twin_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
@@ -78,12 +79,14 @@ async def lifespan(app: FastAPI):
         from .repo import PgRepo
         app.state.repo = PgRepo(os.environ["DATABASE_URL"], last_seq=len(CFG.processes))
     if not hasattr(app.state, "commander"):
-        from simulator.mqtt_io import fault_cmd_topic, speed_cmd_topic, workorder_cmd_topic
+        from simulator.mqtt_io import (fault_cmd_topic, snapshot_cmd_topic, snapshot_topic, speed_cmd_topic,
+                                       workorder_cmd_topic)
 
         from .commands import MqttCommander
         app.state.commander = MqttCommander(os.environ.get("MQTT_HOST", "localhost"),
                                             int(os.environ.get("MQTT_PORT", "1883")), speed_cmd_topic(CFG),
-                                            lambda m: workorder_cmd_topic(CFG, m), fault_cmd_topic(CFG))
+                                            lambda m: workorder_cmd_topic(CFG, m), fault_cmd_topic(CFG),
+                                            snapshot_cmd_topic(CFG), snapshot_topic(CFG))
     from .service import MesService, start_loop
     app.state.mes = MesService(CFG, app.state.repo, app.state.commander)
     stop = threading.Event()
@@ -122,6 +125,7 @@ app.include_router(erp_router)
 app.include_router(pdm_router)
 app.include_router(schedule_router)
 app.include_router(flow_router)
+app.include_router(twin_router)
 
 
 def repo(request: Request):
