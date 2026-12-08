@@ -101,7 +101,7 @@ const pct = (x: number | null) => (x == null ? "—" : `${(x * 100).toFixed(1)}%
 const ROWS: { label: string; help: string; get: (r: TwinResult) => number | null; fmt: (x: number | null) => string;
   better: 1 | -1; pp?: boolean }[] = [
   { label: "양품 수(처리량)", help: "최종 검사에서 합격한 제품 수", get: (r) => r.good, fmt: (x) => (x == null ? "—" : `${x}개`), better: 1 },
-  { label: "납기 준수율", help: "납기가 실험 기간 안인 주문 중 납기까지 출하한 비율",
+  { label: "납기 준수율", help: "기간 안에 출하한 주문 중 납기 안에 출하한 비율(메인 화면과 같은 정의)",
     get: (r) => r.on_time_rate, fmt: pct, better: 1, pp: true },
   { label: "평균 OEE", help: "검사 설비를 뺀 설비 평균(가동률 × 성능 × 품질)", get: (r) => r.oee_avg, fmt: pct, better: 1, pp: true },
   { label: "출하 주문", help: "기간 안에 출하한 주문 수", get: (r) => r.shipped_orders, fmt: (x) => (x == null ? "—" : `${x}건`), better: 1 },
@@ -140,7 +140,7 @@ function Compare({ b, v }: { b: TwinResult; v: TwinResult }) {
         </tbody>
       </table>
       <p className="small muted" style={{ marginTop: 10 }}>
-        납기 대상 주문: 현재 {b.due_orders}건 / 바꾼 조건 {v.due_orders}건.
+        납기 준수율은 출하한 주문만 셉니다. 출하가 줄면 비율이 그대로여도 나빠진 것이니 출하 주문과 같이 보세요.
         주황은 현재 조건보다 나빠진 것입니다. 하루 실험은 우연의 영향이 커서 3일·7일로 같이 보기를 권합니다.
       </p>
     </div>

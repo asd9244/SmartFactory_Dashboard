@@ -182,7 +182,7 @@ def metrics(cfg: FactoryConfig, repo: MemRepo, events: list[MachineEvent], t0: f
     """실험 기간 [t0, t1]의 결과.
 
     - 양품 수(처리량): 최종 검사에서 합격한 제품 수
-    - 납기 준수율: 납기가 실험 기간 안에 든 주문 중 납기까지 출하한 비율(기간 끝까지 출하 못 한 것은 지연)
+    - 납기 준수율: 기간 안에 출하한 주문 중 납기 안에 출하한 비율(메인 화면과 같은 정의, repo.kpi_counts)
     - OEE: 검사 설비를 뺀 설비의 평균(명세 6절 정의, oee.py)
     """
     c0, c1 = cfg.factory_time(t0), cfg.factory_time(t1)
@@ -223,12 +223,11 @@ def metrics(cfg: FactoryConfig, repo: MemRepo, events: list[MachineEvent], t0: f
         o = oee_compute(state_minutes(ch, None, c0, c1), std[m], produced[m], inspected[m], good[m])
         oee[m] = o.oee
     vals = [v for v in oee.values() if v is not None]
-    due = [o for o in repo.orders.values() if c0 < o["due_ts"] <= c1]
-    on_time = sum(1 for o in due if o["shipped_ts"] is not None and o["shipped_ts"] <= o["due_ts"])
-    shipped = sum(1 for o in repo.orders.values() if o["shipped_ts"] is not None and c0 < o["shipped_ts"] <= c1)
+    shipped = [o for o in repo.orders.values() if o["shipped_ts"] is not None and c0 < o["shipped_ts"] <= c1]
+    on_time = sum(1 for o in shipped if o["shipped_ts"] <= o["due_ts"])
     return {
-        "good": sum(insp.values()), "inspected": len(insp), "shipped_orders": shipped,
-        "due_orders": len(due), "on_time": on_time, "on_time_rate": on_time / len(due) if due else None,
+        "good": sum(insp.values()), "inspected": len(insp), "shipped_orders": len(shipped),
+        "on_time": on_time, "on_time_rate": on_time / len(shipped) if shipped else None,
         "oee_avg": sum(vals) / len(vals) if vals else None,
         "oee_by_machine": {m: oee[m] for m in sorted(oee)},
         "breakdowns": counts["breakdowns"], "maintenances": counts["maintenances"],

@@ -153,7 +153,7 @@ export type TwinOptions = { days_options: number[]; conditions: TwinCondition[];
 export type TwinResult = {
   condition: TwinCondition;
   good: number; inspected: number; shipped_orders: number;
-  due_orders: number; on_time: number; on_time_rate: number | null;
+  on_time: number; on_time_rate: number | null;
   oee_avg: number | null; oee_by_machine: Record<string, number | null>;
   breakdowns: number; maintenances: number; breakdown_h: number; maint_h: number;
 };

@@ -99,13 +99,16 @@ def test_preventive_counts_run_time_since_last_replacement(start):
     assert ("M-01", "maintain_bearing") in sent and ("M-02", "maintain_bearing") not in sent
 
 
-def test_metrics_on_time_rate_counts_unshipped_due_orders_as_late(start):
+def test_metrics_on_time_rate_same_as_main_screen(start):
+    """메인 화면(repo.kpi_counts)과 같은 정의: 기간 안에 출하한 주문 중 납기 안에 출하한 비율."""
     cfg, run, _ = start
-    t1 = START_DAYS * 1440
-    due = [o for o in run.repo.orders.values() if cfg.factory_time(0) < o["due_ts"] <= cfg.factory_time(t1)]
-    m = twin.metrics(cfg, run.repo, [], 0, t1)
-    assert m["due_orders"] == len(due)
-    assert m["on_time"] == sum(1 for o in due if o["shipped_ts"] and o["shipped_ts"] <= o["due_ts"])
+    t0, t1 = 1440, START_DAYS * 1440
+    c0, c1 = cfg.factory_time(t0), cfg.factory_time(t1)
+    shipped = [o for o in run.repo.orders.values() if o["shipped_ts"] and c0 < o["shipped_ts"] <= c1]
+    on_time = sum(1 for o in shipped if o["shipped_ts"] <= o["due_ts"])
+    m = twin.metrics(cfg, run.repo, [], t0, t1)
+    assert shipped and m["shipped_orders"] == len(shipped) and m["on_time"] == on_time
+    assert m["on_time_rate"] == on_time / len(shipped)
 
 
 # ---- API ----
