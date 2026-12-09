@@ -2,8 +2,14 @@
 # 프로그램 코드는 Dashboard/ 안에 있다.
 name: smartfactory
 
+# 컨테이너 로그 크기 제한(7일차, 결정 0029): 서비스마다 10MB x 3개까지, 넘으면 오래된 것부터 지운다
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 x-python: &python
   restart: unless-stopped
+  logging: *logging
   environment: &pyenv
     MQTT_HOST: broker
     MQTT_PORT: "1883"
@@ -14,6 +20,7 @@ x-python: &python
 
 services:
   db:
+    logging: *logging
     image: timescale/timescaledb:2.17.2-pg17
     restart: unless-stopped
     environment:
@@ -32,6 +39,7 @@ services:
       retries: 30
 
   broker:
+    logging: *logging
     image: eclipse-mosquitto:2
     restart: unless-stopped
     volumes:
@@ -144,6 +152,7 @@ services:
 
   frontend:
     build: ./Dashboard/frontend
+    logging: *logging
     restart: unless-stopped
     ports: ["8080:80"]
     depends_on:

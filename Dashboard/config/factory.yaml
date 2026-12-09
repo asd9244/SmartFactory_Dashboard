@@ -221,3 +221,10 @@ warehouse:
     racks: {A: PA, B: PB, C: PC}
     bays: 6
     levels: 2
+
+# 오류 기록(7일차, 결정 0029): 서비스마다 이 수준 이상의 로그를 MQTT로 보내고 수집기가 DB(error_log)에 쓴다. 공장 결과와 무관(설정 지문에서 뺀다)
+errlog:
+  level: WARNING            # 이 수준 이상만 남긴다(WARNING, ERROR, CRITICAL)
+  quiet_s: 60               # 같은 곳 같은 문장은 현실 이 초 안에 한 번만(나머지는 세어서 "그사이 n번 더")
+  keep_days: 30             # 현실 시각으로 이 날보다 오래된 기록은 지운다
+  max_pending: 200          # 브로커에 붙기 전 들고 있는 최대 개수

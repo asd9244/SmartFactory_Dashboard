@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 from collector.parse import ClockRow, EventRow, SensorRow, TruthRow, parse
@@ -48,3 +49,13 @@ def test_commands_and_unknown_ignored():
 def test_timezone_kept():
     r = parse("factory/plant1/machining/line1/L-01/spindle_temp", f'{{"ts": "{TS}", "value": 40}}'.encode())
     assert r.ts.utcoffset().total_seconds() == 9 * 3600
+
+
+def test_log_row_and_snapshot_reply_ignored():
+    from collector.parse import LogRow
+    body = {"real_ts": "2026-12-09T03:00:00+00:00", "service": "backend", "level": "ERROR", "logger": "x",
+            "message": "실패", "detail": None, "repeat": 2}
+    r = parse("factory/plant1/sys/log", json.dumps(body).encode())
+    assert isinstance(r, LogRow) and r.service == "backend" and r.repeat == 2 and r.real_ts.tzinfo is not None
+    # 트윈 상태 요약 답에는 ts가 없다: 예전에는 "해석 못 한 메시지" 경고가 났다
+    assert parse("factory/plant1/sim/snapshot", b'{"req": "a", "snapshot": {}}') is None

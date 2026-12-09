@@ -11,6 +11,7 @@ import time
 from . import config
 from . import opcua_io
 from .core import Factory
+from . import errlog
 from .journal import Journal, config_fingerprint, replay
 from .mqtt_io import (MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, snapshot_cmd_topic,
                       snapshot_topic, speed_cmd_topic, start, workorder_cmd_topic)
@@ -22,6 +23,7 @@ log = logging.getLogger("simulator")
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
+    errlog.install("simulator", cfg)
     state_dir = os.environ.get("SIM_STATE_DIR")
     # 저널이 있으면 시뮬레이터가 꺼져 있던 동안의 작업지시를 브로커가 모아 두도록 고정 세션으로 붙는다.
     # 붙는 것(start)은 수신 함수를 단 뒤에 한다

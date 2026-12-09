@@ -21,7 +21,7 @@ import psycopg
 
 from ml.features import HourlyBuilder
 from ml.model import PdmModel, score_all
-from simulator import config
+from simulator import config, errlog
 from simulator.journal import config_fingerprint
 
 from .history import history_config, simulate
@@ -132,6 +132,7 @@ def save_model(model: PdmModel, model_dir: Path, cfg) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
+    errlog.install("history", cfg)
     url = os.environ["DATABASE_URL"]
     state_dir = Path(os.environ.get("SIM_STATE_DIR", "/state"))
     model_dir = Path(os.environ.get("MODEL_DIR", "/models"))

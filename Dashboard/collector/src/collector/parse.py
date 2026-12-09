@@ -39,18 +39,36 @@ class ClockRow:
     speed: float
 
 
-Row = SensorRow | EventRow | ClockRow | TruthRow
+@dataclass(frozen=True)
+class LogRow:
+    """서비스의 경고·오류(오류 기록, 결정 0029). 시각은 현실 시각(UTC). 공장 시각은 수집기가 받을 때 붙인다."""
+    real_ts: datetime
+    service: str
+    level: str
+    logger: str
+    message: str
+    detail: str | None
+    repeat: int
+
+
+Row = SensorRow | EventRow | ClockRow | TruthRow | LogRow
 
 
 def parse(topic: str, payload: bytes) -> Row | None:
-    """factory/{site}/{area}/{line}/{machine}/{metric}, factory/{site}/sim/clock, factory/{site}/sim/truth.
+    """factory/{site}/{area}/{line}/{machine}/{metric}, factory/{site}/sim/clock, factory/{site}/sim/truth,
+    factory/{site}/sys/log.
 
-    명령 토픽(.../cmd/...)과 모르는 토픽은 None.
+    명령 토픽(.../cmd/...), 트윈의 상태 요약 답(sim/snapshot, 백엔드가 받는다)과 모르는 토픽은 None.
     """
     parts = topic.split("/")
     if not parts or parts[0] != "factory" or "cmd" in parts:
         return None
+    if len(parts) == 4 and parts[2] == "sim" and parts[3] not in ("clock", "truth"):
+        return None
     body = json.loads(payload)
+    if len(parts) == 4 and parts[2:] == ["sys", "log"]:
+        return LogRow(datetime.fromisoformat(body["real_ts"]), str(body["service"]), str(body["level"]),
+                      str(body.get("logger", "")), str(body["message"]), body.get("detail"), int(body.get("repeat", 0)))
     ts = datetime.fromisoformat(body.pop("ts"))
     if len(parts) == 4 and parts[2:] == ["sim", "clock"]:
         return ClockRow(ts, float(body["speed"]))

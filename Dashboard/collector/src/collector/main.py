@@ -12,7 +12,7 @@ import time
 import paho.mqtt.client as mqtt
 import psycopg
 
-from .parse import ClockRow, EventRow, SensorRow, TruthRow, parse
+from .parse import ClockRow, EventRow, LogRow, SensorRow, TruthRow, parse
 
 log = logging.getLogger("collector")
 
@@ -31,16 +31,44 @@ def connect_db(url: str, retries: int = 60) -> psycopg.Connection:
     raise RuntimeError("DB에 연결할 수 없음")
 
 
+ERROR_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS error_log (
+    id         bigserial PRIMARY KEY,
+    factory_ts timestamptz,
+    real_ts    timestamptz NOT NULL,
+    service    text NOT NULL,
+    level      text NOT NULL,
+    logger     text NOT NULL,
+    message    text NOT NULL,
+    detail     text,
+    repeat     int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS error_log_real_ts ON error_log (real_ts DESC);
+"""
+
+
+def ensure_schema(conn: psycopg.Connection) -> None:
+    """7일차에 생긴 표: 이미 쓰던 DB(init.sql이 다시 돌지 않음)에도 만든다."""
+    conn.execute(ERROR_LOG_DDL)
+    conn.commit()
+
+
 class Writer:
-    def __init__(self, conn: psycopg.Connection) -> None:
+    def __init__(self, conn: psycopg.Connection, keep_days: float = 30) -> None:
         self.conn = conn
         self.inserted = 0
+        self.factory_now = None        # 마지막으로 받은 공장 시각(오류 기록에 붙인다)
+        self.keep_days = keep_days
+        self._pruned = 0.0
 
     def write(self, rows: list) -> None:
         sensors = [r for r in rows if isinstance(r, SensorRow)]
         events = [r for r in rows if isinstance(r, EventRow)]
         clocks = [r for r in rows if isinstance(r, ClockRow)]
         truths = [r for r in rows if isinstance(r, TruthRow)]
+        logs = [r for r in rows if isinstance(r, LogRow)]
+        if clocks:
+            self.factory_now = max(c.ts for c in clocks)
         with self.conn.cursor() as cur:
             if sensors:
                 with cur.copy("COPY sensor_reading (ts, machine_id, metric, value) FROM STDIN") as cp:
@@ -59,6 +87,15 @@ class Writer:
                     "INSERT INTO sim_truth (ts, kind, data) VALUES (%s, %s, %s)",
                     [(r.ts, r.kind, json.dumps(r.data, ensure_ascii=False)) for r in truths],
                 )
+            if logs:
+                cur.executemany(
+                    "INSERT INTO error_log (factory_ts, real_ts, service, level, logger, message, detail, repeat) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    [(self.factory_now, r.real_ts, r.service, r.level, r.logger, r.message, r.detail, r.repeat)
+                     for r in logs])
+            if time.monotonic() - self._pruned > 600:   # 오래된 오류 기록은 10분마다 지운다(현실 시각 기준)
+                cur.execute("DELETE FROM error_log WHERE real_ts < now() - %s * interval '1 day'", (self.keep_days,))
+                self._pruned = time.monotonic()
             if clocks:
                 last = max(clocks, key=lambda c: c.ts)
                 cur.execute(
@@ -72,7 +109,10 @@ class Writer:
 
 
 def main() -> None:
+    from simulator import config, errlog
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    cfg = config.load()
+    errlog.install("collector", cfg)
     q: queue.Queue = queue.Queue()
     stats = {"received": 0, "bad": 0}
 
@@ -96,7 +136,12 @@ def main() -> None:
         open(READY_FILE, "w").close()
         log.info("구독 완료: factory/#")
 
-    writer = Writer(connect_db(os.environ["DATABASE_URL"]))
+    writer = Writer(connect_db(os.environ["DATABASE_URL"]), float(errlog.settings(cfg.raw)["keep_days"]))
+    ensure_schema(writer.conn)
+    # 시작할 때 난 경고는 공장 시각을 받기 전이다: 마지막으로 저장한 공장 시각을 붙인다
+    row = writer.conn.execute("SELECT factory_ts FROM sim_clock WHERE id = 1").fetchone()
+    writer.conn.commit()
+    writer.factory_now = row[0] if row else None
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="collector",
                          clean_session=False)  # 끊겼다 다시 붙어도 QoS1 메시지는 받는다
     client.on_message = on_message

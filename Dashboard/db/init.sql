@@ -209,3 +209,17 @@ COMMENT ON COLUMN schedule_run.setup_min IS '이 계획의 예상 셋업 시간 
 COMMENT ON COLUMN schedule_run.objective IS '목표 값 = 지연 x 지연 무게 + 셋업 x 셋업 무게 + 완료 시각 x 작은 무게(설정 scheduling.weights)';
 COMMENT ON COLUMN schedule_run.items     IS '계획: [작업지시, 설비, LOT, 제품, 시작, 끝, 셋업 여부] 목록(시작 순)';
 CREATE INDEX schedule_run_ts ON schedule_run (ts DESC);
+
+-- 오류 기록(7일차, 결정 0029): 서비스의 경고·오류. 수집기도 시작할 때 없으면 만든다(이미 쓰던 DB)
+CREATE TABLE error_log (
+    id         bigserial PRIMARY KEY,
+    factory_ts timestamptz,            -- 수집기가 받았을 때의 공장 시각(공장 시각을 아직 모르면 비어 있음)
+    real_ts    timestamptz NOT NULL,   -- 로그가 난 현실 시각
+    service    text NOT NULL,          -- simulator, collector, backend, edge-gateway, history
+    level      text NOT NULL,          -- WARNING, ERROR, CRITICAL
+    logger     text NOT NULL,          -- 로그를 낸 곳(파이썬 로거 이름)
+    message    text NOT NULL,
+    detail     text,                   -- 예외면 Traceback(뒤 4000자)
+    repeat     int NOT NULL DEFAULT 0  -- 이 기록 전에 같은 곳 같은 문장을 참은 수
+);
+CREATE INDEX error_log_real_ts ON error_log (real_ts DESC);

@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { api, type MachineInfo } from "./api";
+import { ErrorLog } from "./ErrorLog";
 import { FAULT_KINDS } from "./labels";
 
-// 제어: 고장·조짐 넣기, 주문 추가. 배속은 머리말에서 바꾼다.
+// 제어: 고장·조짐 넣기, 주문 추가, 최근 오류·경고. 배속은 머리말에서 바꾼다.
 export function ControlPage({ machines }: { machines: MachineInfo[] }) {
   return (
     <>
       <FaultForm machines={machines} />
       <OrderForm />
+      <ErrorLog />
     </>
   );
 }

@@ -557,6 +557,25 @@ FROM machine_event WHERE ts < %s GROUP BY machine_id""", (cut,)),
             "SELECT product, sum(allocated) AS n FROM customer_order WHERE shipped_ts IS NULL AND allocated > 0 "
             "GROUP BY product")}
 
+    def errors(self, limit: int, service: str | None = None, min_level: str | None = None) -> list[dict]:
+        """오류 기록(error_log), 최근 것부터. min_level: WARNING이면 전부, ERROR면 ERROR·CRITICAL."""
+        levels = {"WARNING": ("WARNING", "ERROR", "CRITICAL"), "ERROR": ("ERROR", "CRITICAL"), "CRITICAL": ("CRITICAL",)}
+        w, a = ["true"], []
+        if service:
+            w.append("service = %s")
+            a.append(service)
+        if min_level:
+            w.append("level = ANY(%s)")
+            a.append(list(levels.get(min_level, (min_level,))))
+        return self._all(f"SELECT * FROM error_log WHERE {' AND '.join(w)} ORDER BY real_ts DESC, id DESC LIMIT %s",
+                         (*a, limit))
+
+    def error_counts(self, hours: float) -> list[dict]:
+        """현실 시각 최근 hours시간의 서비스·수준별 건수(참은 반복 포함)."""
+        return self._all("SELECT service, level, count(*) + coalesce(sum(repeat), 0) AS n FROM error_log "
+                         "WHERE real_ts > now() - %s * interval '1 hour' GROUP BY service, level ORDER BY service, level",
+                         (hours,))
+
     def warehouse_counts(self, upto: datetime) -> list[int]:
         """upto까지의 창고 기록 수(k 순서). 늦게 적힌 기록(입고 시각 = 입고 예정 시각처럼 지난 시각으로 적는 것)을
         놓쳤는지 보는 데 쓴다."""

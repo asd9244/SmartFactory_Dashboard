@@ -4,9 +4,13 @@ version = "0.1.0"
 description = "MQTT 구독 -> DB 묶음 저장"
 requires-python = ">=3.12"
 dependencies = [
+    "simulator",
     "paho-mqtt>=2.1",
     "psycopg[binary]>=3.2",
 ]
+
+[tool.uv.sources]
+simulator = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

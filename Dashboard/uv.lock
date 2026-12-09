@@ -244,12 +244,14 @@ source = { editable = "collector" }
 dependencies = [
     { name = "paho-mqtt" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "simulator" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "paho-mqtt", specifier = ">=2.1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "simulator", editable = "simulator" },
 ]
 
 [[package]]

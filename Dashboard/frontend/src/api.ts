@@ -176,6 +176,11 @@ export type TwinReplay = {
   good_cum: number[];
 };
 export type TwinReplayJob = { id: string; baseline: TwinReplay; variant: TwinReplay };
+// 오류 기록(결정 0029)
+export type ErrorRow = { id: number; factory_ts: string | null; real_ts: string; service: string; level: string;
+  logger: string; message: string; detail: string | null; repeat: number };
+export type ErrorLogData = { counts_24h: { service: string; level: string; n: number }[]; rows: ErrorRow[] };
+
 // 창고 현황(결정 0028)
 export type WhRack = { id: string; wh: "material" | "product"; item: string; bays: number; levels: number };
 export type WhPallet = { id: string; wh: "material" | "product"; item: string; qty: number; loc: string; since: string;
@@ -247,6 +252,12 @@ export const api = {
   twinOptions: () => get<TwinOptions>("/api/twin/options"),
   twinRun: (condition: string, days: number) => post<{ id: string }>("/api/twin/runs", { condition, days }),
   twinLatest: () => get<TwinJob | null>("/api/twin/runs/latest"),
+  errors: (service?: string, level?: string) => {
+    const q = new URLSearchParams({ limit: "200" });
+    if (service) q.set("service", service);
+    if (level) q.set("level", level);
+    return get<ErrorLogData>(`/api/errors?${q}`);
+  },
   warehouse: (moves = 60) => get<Warehouse>(`/api/warehouse?moves=${moves}`),
   twinReplay: () => get<TwinReplayJob>("/api/twin/runs/latest/replay"),
   flowStage: (process: string) => get<FlowStageDetail>(`/api/flow/stage/${encodeURIComponent(process)}`),

@@ -15,6 +15,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from simulator import config as factory_config
+from simulator import errlog
 
 from .erp_api import router as erp_router
 from .mes_api import machine_status_list
@@ -23,10 +24,12 @@ from .pdm_api import router as pdm_router
 from .schedule_api import router as schedule_router
 from .flow_api import router as flow_router
 from .twin_api import router as twin_router
+from .errlog_api import router as errlog_router
 from .warehouse_api import router as warehouse_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
+errlog.install("backend", CFG)
 TZ = ZoneInfo(CFG.raw.get("timezone", "Asia/Seoul"))
 
 
@@ -130,6 +133,7 @@ app.include_router(schedule_router)
 app.include_router(flow_router)
 app.include_router(twin_router)
 app.include_router(warehouse_router)
+app.include_router(errlog_router)
 
 
 def repo(request: Request):

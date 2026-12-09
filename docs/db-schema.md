@@ -154,3 +154,18 @@ docker compose의 `history` 단계가 DB가 비어 있을 때 한 번 만든다(
 | factory_ts | timestamptz | 현재 공장 시각 |
 | speed | double | 현재 배속 (현실 1초 = 공장 몇 분). 0이면 멈춤(멈춘 동안 1초마다 같은 공장 시각으로 갱신) |
 | updated_at | timestamptz | 마지막 갱신 현실 시각 (시뮬레이터가 살아 있는지 판단용) |
+
+## error_log
+각 서비스의 경고·오류(WARNING 이상). 서비스 → MQTT `factory/<site>/sys/log` → 수집기가 쓴다(결정 0029). 설정 `errlog.keep_days`(30일)가 지난 줄은 수집기가 10분마다 지운다.
+
+| 열 | 형 | 설명 |
+|---|---|---|
+| id | bigserial | 줄 번호 |
+| real_ts | timestamptz | 현실 시각(서비스가 남긴 때) |
+| factory_ts | timestamptz | 그때의 공장 시각(수집기가 받은 마지막 공장 시각, 시작 직후엔 DB의 sim_clock) |
+| service | text | simulator, edge-gateway, collector, backend, history |
+| level | text | WARNING, ERROR, CRITICAL |
+| logger | text | 남긴 코드 위치 이름 |
+| message | text | 내용(1000자까지) |
+| detail | text | 예외 추적(Traceback) 끝부분, 없으면 빈 값 |
+| repeat | int | 60초 안에 같은 내용이 더 난 횟수 |

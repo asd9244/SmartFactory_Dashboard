@@ -50,6 +50,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
    - 수집 경로(OPC UA, 6일차): 설정의 `opcua.enabled`가 true면 엣지 게이트웨이 로그에 "구독:" 줄이 있는지, 위 DB 확인에서 센서 행이 늘어나는지 본다. 게이트웨이를 `restart`하고 15초 뒤 센서 행이 다시 늘어나는지 본다(끊긴 몇 초는 잃는 게 정상).
    - 디지털 트윈: `/api/twin/options`에서 조건 하나와 가장 짧은 기간을 골라 실험 시작 POST(backend 코드에서 찾는다)를 보내고, `/api/twin/runs/latest`가 2분 안에 `done`이 되며 현재 조건·바꾼 조건 결과가 둘 다 있는지 본다. 끝나면 `/api/twin/runs/latest/replay`가 200이고 두 조건 모두 `lots`·`states`가 비어 있지 않은지 본다(배치도 재생 자료, 결정 0027). `error`면 그 내용을 적는다.
    - 창고 현황(결정 0028): `/api/warehouse`가 200이고 `racks`가 설정 `warehouse`의 랙 수와 같은지, 자재 팔레트 수량 합이 `/api/stock`의 자재 재고와 같은지 본다. 30초 뒤 다시 읽어 `moves`의 마지막 `seq`가 늘었는지 본다.
+   - 오류 기록(결정 0029): `/api/errors`가 200인지. 엣지 게이트웨이를 `restart`한 뒤(수집 경로 확인과 같이 해도 된다) 20초 안에 `service`가 `edge-gateway`인 줄이 새로 생기고 `factory_ts`가 비어 있지 않은지 본다. `docker inspect`로 서비스 하나의 로그 설정이 `max-size` 10m인지 본다.
    - 멈춤: 멈춤 POST(backend 코드에서 찾는다)로 멈추고 3초 간격으로 `/api/clock`을 두 번 읽어 speed가 0이고 공장 시각이 같은지, updated_at은 늘었는지 본다. 다시 흐르게 한 뒤 공장 시각이 늘어나는지 본다.
    - 이어 돌리기: `/api/clock`의 공장 시각을 적고 `docker compose -p sf-check restart simulator`. 20초 뒤 공장 시각이 적은 시각보다 뒤인지(시작 시각으로 돌아가지 않았는지), 시뮬레이터 로그에 "이어 돌리기"가 있는지 본다.
 6. 정리한다.

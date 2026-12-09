@@ -174,3 +174,30 @@ def test_live_websocket_pushes_clock_and_machines(client):
     m = {x["id"]: x for x in msg["machines"]}
     assert m["L-01"]["state"] == "BREAKDOWN" and m["L-01"]["cause"] == "random" and m["L-01"]["open_work_orders"] == 2
     assert len(msg["machines"]) == 6
+
+
+# ---- 오류 기록(결정 0029): 실제 DB ----
+@pytest.mark.skipif(not __import__("conftest").ADMIN_URL, reason="TEST_DATABASE_URL 없음: DB 시험 건너뜀")
+def test_errors_from_pg_filter_and_counts():
+    import psycopg
+
+    from backend.repo import PgRepo
+    from conftest import fresh_db
+    with fresh_db("factory_test_err") as url:
+        with psycopg.connect(url) as conn:
+            for i, (svc, lv, rep) in enumerate([("backend", "WARNING", 0), ("backend", "ERROR", 4),
+                                                 ("simulator", "CRITICAL", 0)]):
+                conn.execute("INSERT INTO error_log (real_ts, service, level, logger, message, repeat) "
+                             "VALUES (now() - %s * interval '1 minute', %s, %s, 'x', %s, %s)", (i, svc, lv, f"m{i}", rep))
+            conn.execute("INSERT INTO error_log (real_ts, service, level, logger, message) "
+                         "VALUES (now() - interval '3 days', 'backend', 'ERROR', 'x', 'old')")
+            conn.commit()
+        repo = PgRepo(url, last_seq=4)
+        try:
+            assert [r["message"] for r in repo.errors(10)] == ["m0", "m1", "m2", "old"]
+            assert [r["message"] for r in repo.errors(10, min_level="ERROR")] == ["m1", "m2", "old"]
+            assert [r["message"] for r in repo.errors(10, service="simulator")] == ["m2"]
+            counts = {(c["service"], c["level"]): int(c["n"]) for c in repo.error_counts(24)}
+            assert counts == {("backend", "WARNING"): 1, ("backend", "ERROR"): 5, ("simulator", "CRITICAL"): 1}
+        finally:
+            repo.close()

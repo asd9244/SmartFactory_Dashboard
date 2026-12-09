@@ -239,3 +239,4 @@ button.pause:disabled { cursor: wait; opacity: .7; }
 .wh-lift .fork { stroke: var(--ink); stroke-width: 2; }
 .wh-lift .num-in { font-size: 10px; font-weight: 700; fill: #fff; }
 .wh-status { display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px; color: var(--ink2); }
+details pre { white-space: pre-wrap; max-height: 300px; overflow: auto; background: var(--soft); padding: 8px; border-radius: 6px; }

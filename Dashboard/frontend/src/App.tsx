@@ -29,7 +29,7 @@ const PAGES = [
   { key: "schedule", label: "스케줄", lede: "설비마다 작업 순서와 시각. 고장·새 LOT이 생기면 다시 계획합니다" },
   { key: "twin", label: "시뮬레이션 실험", lede: "지금 공장을 복사해 조건 하나를 바꾸고, 미래 며칠을 돌려 현재 조건과 비교합니다" },
   { key: "sensor", label: "센서", lede: "설비 센서 값의 흐름" },
-  { key: "control", label: "제어", lede: "주문 넣기, 고장 넣기, 계획 보전" },
+  { key: "control", label: "제어", lede: "주문 넣기, 고장 넣기, 계획 보전, 최근 오류·경고" },
 ] as const;
 type PageKey = (typeof PAGES)[number]["key"];
 
