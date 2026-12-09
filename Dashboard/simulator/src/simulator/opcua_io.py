@@ -13,8 +13,9 @@
   Objects/GatewayAck(MQTT 브로커가 받았다고 확인한 마지막 사건 순번)를 ack_every_s마다 쓴다.
 - GatewayBeat가 ack_timeout_s 동안 안 바뀌면 alive = False: 쓰기를 멈추고(큐에 그대로 둔다), 공장 시간도 멈춘다(main).
 - 다시 붙으면 써 놓고 확인받지 못한 사건을 먼저 다시 쓴다. 같은 사건 번호라 수집기가 한 번만 저장한다.
-  게이트웨이가 ack_timeout_s보다 빨리 다시 켜져도 마찬가지다: 새 게이트웨이는 GatewayBeat를 1부터 세므로
-  값이 줄면 바뀐 것으로 보고 다시 쓴다(그사이 쓴 사건은 아무도 받지 못했다).
+  게이트웨이가 ack_timeout_s보다 빨리 다시 켜져도 마찬가지다: 게이트웨이는 연결마다 GatewayBeat를 임의의 큰 수부터
+  1씩 세므로, 앞 값 + 1이 아니면 바뀐 것으로 보고 다시 쓴다(그사이 쓴 사건은 아무도 받지 못했다).
+  잘못 바뀌었다고 봐도 겹친 사건은 번호가 같아 한 번만 저장되므로 해가 없다.
 - 이어 돌리기 시각은 확인받지 못한 가장 이른 사건 앞까지만 적는다(safe_clock). 꺼졌다 켜져도 그 뒤를 다시 낸다.
 
 asyncua는 비동기 라이브러리라 서버를 자기 스레드의 이벤트 루프에서 돌린다. 공장 스레드는 sensor()/event()로
@@ -201,7 +202,7 @@ class OpcUaServer:
                 continue
             now = time.monotonic()
             changed = self._last_beat is None or beat != self._last_beat[0]
-            swapped = self._last_beat is not None and 0 < beat < self._last_beat[0]   # 새 게이트웨이(1부터 다시 셈)
+            swapped = changed and self._last_beat is not None and beat != self._last_beat[0] + 1   # 새 게이트웨이
             alive = beat > 0 and (changed or now - self._last_beat[1] < self.ack_timeout)
             if self._ever_alive and alive and (swapped or not self.alive):
                 self._schedule_resend("다시 붙음: 공장 시간을 다시 흐르게 합니다" if not self.alive

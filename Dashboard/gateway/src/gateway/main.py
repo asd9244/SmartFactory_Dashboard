@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import signal
 from collections import deque
 from datetime import timezone
@@ -119,7 +120,7 @@ async def run(cfg: FactoryConfig, endpoint: str, publish: Publish, stop: asyncio
                 every = float(settings(cfg).get("ack_every_s", 0.5))
                 if on_ready:
                     on_ready()
-                beat = 0
+                beat = random.randint(1, 2**40)   # 연결마다 임의의 수부터: 시뮬레이터가 게이트웨이가 바뀐 것을 안다
                 while not stop.is_set():
                     await client.check_connection()
                     beat += 1   # 확인 순번을 먼저 쓴다: 시뮬레이터는 살아 있음이 바뀔 때 확인 순번을 읽는다
