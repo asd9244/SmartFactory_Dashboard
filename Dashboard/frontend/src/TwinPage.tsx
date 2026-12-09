@@ -75,7 +75,7 @@ export function TwinPage() {
 }
 
 const STEP: Record<TwinJob["status"], string> = {
-  queued: "준비 중", snapshot: "지금 공장 상태를 복사하는 중", running: "미래를 돌리는 중", done: "끝", error: "실패",
+  queued: "준비 중", snapshot: "지금 공장 상태를 복사하는 중(공장을 막 켰으면 준비될 때까지 1분쯤 기다립니다)", running: "미래를 돌리는 중", done: "끝", error: "실패",
 };
 
 function JobView({ job }: { job: TwinJob }) {

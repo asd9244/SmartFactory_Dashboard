@@ -133,8 +133,33 @@ class _Commander:
     def __init__(self, snap):
         self.snap = snap
 
-    def request_snapshot(self, timeout):
+    def request_snapshot(self, timeout, retry_s=5.0):
         return {"req": "x", "snapshot": self.snap}
+
+
+def test_snapshot_request_is_sent_again_until_answered():
+    """시뮬레이터가 복원 중이라 앞의 요청을 못 받아도, 다시 보낸 요청에 답하면 받는다. 끝내 답이 없으면 TimeoutError."""
+    import threading
+    from types import SimpleNamespace
+
+    from backend.commands import MqttCommander
+
+    cmd = object.__new__(MqttCommander)
+    cmd.snapshot_cmd_topic, cmd._waiting, sent = "t", {}, []
+
+    def publish(topic, payload):
+        sent.append(payload["req"])
+        if len(sent) == 3:   # 세 번째 요청부터 시뮬레이터가 받는다
+            body = {"req": payload["req"], "snapshot": {"t": 1}}
+            threading.Timer(0.01, cmd._on_snapshot, (None, None, SimpleNamespace(payload=json.dumps(body)))).start()
+    cmd._publish = publish
+    assert cmd.request_snapshot(5, retry_s=0.05)["snapshot"] == {"t": 1}
+    assert len(set(sent)) == 1 and len(sent) == 3
+    sent.clear()
+    cmd._publish = lambda topic, payload: sent.append(1)
+    with pytest.raises(TimeoutError):
+        cmd.request_snapshot(0.2, retry_s=0.05)
+    assert len(sent) >= 3 and cmd._waiting == {}
 
 
 def test_replay_paths_follow_process_order(start):

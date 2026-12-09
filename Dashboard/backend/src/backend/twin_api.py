@@ -47,7 +47,7 @@ def _jobs(request: Request) -> Jobs:
 
 def capture(cfg, repo, commander, pdm, settings: dict) -> twin.TwinState:
     """지금 공장 상태를 모은다. 시뮬레이터 요약의 시각(cut)까지 DB를 맞춘다."""
-    body = commander.request_snapshot(float(settings.get("snapshot_timeout_s", 15)))
+    body = commander.request_snapshot(float(settings.get("snapshot_timeout_s", 90)), float(settings.get("snapshot_retry_s", 5)))
     snap = body["snapshot"]
     cut = cfg.factory_time(float(snap["t"]))
     deadline = time.monotonic() + float(settings.get("catchup_timeout_s", 20))

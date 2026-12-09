@@ -222,3 +222,20 @@ button.pause:disabled { cursor: wait; opacity: .7; }
 .replay-dot circle { stroke: var(--panel); stroke-width: 2; }
 .replay-dot text { font-size: 9.5px; font-weight: 700; fill: #fff; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .replay-dot { transition: none; } }
+
+/* ---- 창고 현황: 평면도(결정 0028) ---- */
+.wh-plan { width: 100%; height: auto; display: block; }
+.wh-zone { fill: var(--soft); stroke: var(--line); }
+.wh-label { font-size: 14px; font-weight: 700; fill: var(--ink); }
+.wh-sub { font-size: 11.5px; fill: var(--ink2); }
+.wh-door { font-size: 11.5px; fill: var(--ink2); font-weight: 600; }
+.wh-aisle { stroke: var(--ink3); stroke-dasharray: 4 5; stroke-width: 1; }
+.wh-cell { fill: var(--panel); stroke: var(--line); }
+.wh-rack { font-size: 11.5px; fill: var(--ink2); font-weight: 600; }
+.wh-bay { font-size: 9.5px; fill: var(--ink3); }
+.wh-qty { font-size: 10.5px; font-weight: 700; fill: var(--ink); font-variant-numeric: tabular-nums; pointer-events: none; }
+.wh-truck rect, .wh-truck circle { fill: var(--ink3); }
+.wh-lift .body { fill: var(--ink); }
+.wh-lift .fork { stroke: var(--ink); stroke-width: 2; }
+.wh-lift .num-in { font-size: 10px; font-weight: 700; fill: #fff; }
+.wh-status { display: flex; flex-direction: column; gap: 2px; margin: 0 0 8px; color: var(--ink2); }

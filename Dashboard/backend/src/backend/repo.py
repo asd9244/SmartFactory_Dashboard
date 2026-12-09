@@ -551,6 +551,42 @@ SELECT machine_id, min(ts) AS first,
 FROM machine_event WHERE ts < %s GROUP BY machine_id""", (cut,)),
             }
 
+    def reserved_stock(self) -> dict[str, int]:
+        """출하 전 주문에 배정한 완제품 재고(제품별). 창고에는 아직 여유 재고 팔레트로 있다."""
+        return {r["product"]: int(r["n"]) for r in self._all(
+            "SELECT product, sum(allocated) AS n FROM customer_order WHERE shipped_ts IS NULL AND allocated > 0 "
+            "GROUP BY product")}
+
+    def warehouse_events(self, after: datetime | None, upto: datetime) -> list[dict]:
+        """창고 장부(warehouse.py)에 넣을 기록, (after, upto] 구간, 시각 순. k: 0 자재 입고, 1 자재 출고, 2 제품 입고, 3 제품 출고.
+        제품 입고: 검사(마지막 공정)를 마친 LOT과 양품 수, 그때 주문이 이미 출하됐는지.
+        제품 출고: 출하 시각에 아직 검사를 마치지 않은 이 주문의 LOT과 그때까지의 양품 수(검사장에서 바로 나가는 몫)."""
+        lo = after or datetime(1970, 1, 1, tzinfo=upto.tzinfo)
+        return self._all("""
+SELECT received_ts AS ts, 0 AS k, po_id AS ref, material AS item, qty, NULL AS order_id, NULL::jsonb AS extra
+FROM purchase_order WHERE received_ts > %(lo)s AND received_ts <= %(hi)s
+UNION ALL
+SELECT issued_ts, 1, lot_id, material, qty, order_id, NULL FROM product_lot WHERE issued_ts > %(lo)s AND issued_ts <= %(hi)s
+UNION ALL
+SELECT d.ts, 2, l.lot_id, l.product, l.qty, l.order_id,
+       jsonb_build_object('good', (SELECT count(*) FROM machine_event p WHERE p.lot_id = l.lot_id
+                                     AND p.event_type = 'part_done' AND (p.data->>'pass')::boolean),
+                          'shipped', o.shipped_ts IS NOT NULL AND o.shipped_ts < d.ts)
+FROM (SELECT lot_id, min(ts) AS ts FROM machine_event WHERE event_type = 'wo_done' AND (data->>'seq')::int = %(last)s
+        AND ts > %(lo)s AND ts <= %(hi)s GROUP BY lot_id) d
+JOIN product_lot l USING (lot_id) JOIN customer_order o ON o.order_id = l.order_id
+UNION ALL
+SELECT o.shipped_ts, 3, o.order_id, o.product, o.qty, o.order_id,
+       coalesce((SELECT jsonb_agg(jsonb_build_array(l.lot_id, g.n) ORDER BY l.lot_id)
+                 FROM product_lot l
+                 CROSS JOIN LATERAL (SELECT count(*) AS n FROM machine_event p WHERE p.lot_id = l.lot_id
+                     AND p.event_type = 'part_done' AND (p.data->>'pass')::boolean AND p.ts <= o.shipped_ts) g
+                 WHERE l.order_id = o.order_id AND g.n > 0 AND NOT EXISTS (
+                     SELECT 1 FROM machine_event d WHERE d.lot_id = l.lot_id AND d.event_type = 'wo_done'
+                       AND (d.data->>'seq')::int = %(last)s AND d.ts <= o.shipped_ts)), '[]'::jsonb)
+FROM customer_order o WHERE o.shipped_ts > %(lo)s AND o.shipped_ts <= %(hi)s
+ORDER BY 1, 2, 3""", {"lo": lo, "hi": upto, "last": self.last_seq})
+
     def state_changes_since(self, machine_id: str, t0: datetime, t1: datetime) -> list[tuple[datetime, str]]:
         return [(r["ts"], r["state"]) for r in self._all(
             "SELECT ts, data->>'state' AS state FROM machine_event WHERE machine_id = %s AND event_type = 'state' "

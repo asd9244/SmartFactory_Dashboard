@@ -110,6 +110,8 @@ def main() -> None:
         except (ValueError, KeyError, TypeError) as e:
             log.warning("잘못된 고장 명령 %r: %s", msg.payload[:200], e)
 
+    answered: set[str] = set()   # 백엔드는 답이 올 때까지 같은 요청을 다시 보낸다: 한 번만 답한다
+
     def on_snapshot(_c, _u, msg):
         """디지털 트윈: 다음 1분 경계에서 지금 상태 요약을 보낸다(결정 0025). 저널에는 적지 않는다(공장을 바꾸지 않음)."""
         try:
@@ -117,6 +119,9 @@ def main() -> None:
         except (ValueError, KeyError, TypeError) as e:
             log.warning("잘못된 상태 요약 요청 %r: %s", msg.payload[:200], e)
             return
+        if req in answered:
+            return
+        answered.add(req)
 
         def reply(f: Factory) -> None:
             body = {"req": req, "run_id": sink.run_id, "snapshot": f.snapshot()}

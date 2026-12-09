@@ -23,6 +23,7 @@ from .pdm_api import router as pdm_router
 from .schedule_api import router as schedule_router
 from .flow_api import router as flow_router
 from .twin_api import router as twin_router
+from .warehouse_api import router as warehouse_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 CFG = factory_config.load()
@@ -128,6 +129,7 @@ app.include_router(pdm_router)
 app.include_router(schedule_router)
 app.include_router(flow_router)
 app.include_router(twin_router)
+app.include_router(warehouse_router)
 
 
 def repo(request: Request):

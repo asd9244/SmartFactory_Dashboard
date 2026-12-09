@@ -176,6 +176,15 @@ export type TwinReplay = {
   good_cum: number[];
 };
 export type TwinReplayJob = { id: string; baseline: TwinReplay; variant: TwinReplay };
+// 창고 현황(결정 0028)
+export type WhRack = { id: string; wh: "material" | "product"; item: string; bays: number; levels: number };
+export type WhPallet = { id: string; wh: "material" | "product"; item: string; qty: number; loc: string; since: string;
+  order_id: string | null };
+export type WhMove = { seq: number; ts: string; kind: "자재 입고" | "자재 출고" | "제품 입고" | "제품 출고"; item: string;
+  qty: number; pallet: string; from: string; to: string; ref: string; note: string };
+export type Warehouse = { ts: string; racks: WhRack[]; pallets: WhPallet[]; moves: WhMove[];
+  summary: Record<string, Record<string, { qty: number; pallets: number; waiting: number; free: number }>>;
+  reserved: Record<string, number> };
 export type TwinJob = {
   id: string; condition: string; days: number;
   status: "queued" | "snapshot" | "running" | "done" | "error";
@@ -238,6 +247,7 @@ export const api = {
   twinOptions: () => get<TwinOptions>("/api/twin/options"),
   twinRun: (condition: string, days: number) => post<{ id: string }>("/api/twin/runs", { condition, days }),
   twinLatest: () => get<TwinJob | null>("/api/twin/runs/latest"),
+  warehouse: (moves = 60) => get<Warehouse>(`/api/warehouse?moves=${moves}`),
   twinReplay: () => get<TwinReplayJob>("/api/twin/runs/latest/replay"),
   flowStage: (process: string) => get<FlowStageDetail>(`/api/flow/stage/${encodeURIComponent(process)}`),
   flowOrder: (orderId: string) => get<FlowOrderDetail>(`/api/flow/orders/${encodeURIComponent(orderId)}`),

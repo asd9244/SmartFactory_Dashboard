@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import uuid
 from typing import Protocol
 
@@ -67,15 +68,25 @@ class MqttCommander:
             w[1] = body
             w[0].set()
 
-    def request_snapshot(self, timeout: float) -> dict:
-        """디지털 트윈: 시뮬레이터에 지금 상태 요약을 요청하고 답을 기다린다. 못 받으면 TimeoutError."""
+    def request_snapshot(self, timeout: float, retry_s: float = 5.0) -> dict:
+        """디지털 트윈: 시뮬레이터에 지금 상태 요약을 요청하고 답을 기다린다. 못 받으면 TimeoutError.
+
+        요청은 브로커가 모아 두지 않는다(시뮬레이터가 이어 돌리기로 복원하는 동안은 아직 구독 전이라 사라진다).
+        그래서 답이 올 때까지 retry_s초마다 같은 요청을 다시 보낸다. 시뮬레이터는 같은 요청 ID에 한 번만 답한다."""
         req = uuid.uuid4().hex[:12]
         w = self._waiting[req] = [threading.Event(), None]
+        deadline = time.monotonic() + timeout
         try:
-            self._publish(self.snapshot_cmd_topic, {"req": req})
-            if not w[0].wait(timeout):
-                raise TimeoutError(f"시뮬레이터가 {timeout:g}초 안에 상태 요약을 보내지 않음")
-            return w[1]
+            while True:
+                try:
+                    self._publish(self.snapshot_cmd_topic, {"req": req})
+                except ConnectionError:
+                    pass   # 브로커가 아직이면 다음 차례에 다시
+                left = deadline - time.monotonic()
+                if w[0].wait(max(0.0, min(retry_s, left))):
+                    return w[1]
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"시뮬레이터가 {timeout:g}초 안에 상태 요약을 보내지 않음")
         finally:
             self._waiting.pop(req, None)
 
