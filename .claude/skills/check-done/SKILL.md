@@ -22,6 +22,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
 - `Dashboard/`에서 `uv run pytest -q -rs`를 실행한다. 테스트 폴더를 따로 적지 않고 전부 돌린다.
   - DB 통합 테스트는 `TEST_DATABASE_URL`이 있을 때만 돈다. 0단계에서 db 서비스가 돌고 있었으면 `TEST_DATABASE_URL=postgresql://factory:factory@localhost:5432/postgres`를 붙여 실행한다. 테스트는 같은 서버에 시험용 DB(`factory_test`)를 따로 만들고 지우므로 공장 데이터는 건드리지 않는다.
   - db가 꺼져 있었으면 그냥 실행하고, 건너뛴 테스트 수와 이유(`-rs` 출력)를 보고에 적는다.
+- 린트: `Dashboard/`에서 `uv run ruff check .`가 0건인지 본다(CI와 같은 검사, 결정 0031).
 - 화면 코드는 `Dashboard/frontend/`에서 `npm ci` 뒤 `npm run build`로 타입 검사와 빌드를 확인한다.
 - 통과 수, 실패 수, 경고 수를 기록한다.
 
@@ -78,6 +79,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
 | 테스트 | 완료 / 완료 아님 | 통과·실패 수 |
 | 깨끗한 상태에서 docker compose up | 완료 / 완료 아님 | 서비스 상태, 로그 오류 |
 | 기록 | 완료 / 완료 아님 / 해당 없음 | 빠진 기록 |
+| CI | 통과 / 실패 / 확인 안 함 | push한 뒤 `https://api.github.com/repos/asd9244/SmartFactory_Dashboard/actions/runs?per_page=1`의 `status`·`conclusion`(끝날 때까지 몇 분 기다린다). 실패면 Actions 탭에서 실패한 단계를 읽는다 |
 
 그 뒤에 덧붙인다.
 - 그날 목표 점검 결과 (3단계를 했을 때)

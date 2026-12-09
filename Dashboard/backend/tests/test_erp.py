@@ -1,5 +1,5 @@
 """ERP 규칙: 주문, 여유 수량, 완제품 재고, 출하, 보충, 재주문점, 자재 입고 예상."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
@@ -8,7 +8,7 @@ from backend.erp import OrderGoods
 from simulator import config
 
 CFG = config.load()
-O = CFG.raw["orders"]
+ORD = CFG.raw["orders"]
 
 
 def test_orders_follow_config_and_are_reproducible():
@@ -18,9 +18,9 @@ def test_orders_follow_config_and_are_reproducible():
     assert release == CFG.start_time + timedelta(days=1)       # 시뮬레이션 1일째 08:00
     assert orders[0].order_id == f"O{release:%Y%m%d}-01"
     allo = [o for _, os_ in days for o in os_]
-    assert all(O["per_day"][0] <= len(os_) <= O["per_day"][1] for _, os_ in days)
-    assert all(O["qty"][0] <= o.qty <= O["qty"][1] for o in allo)
-    assert {(o.due_ts - o.created_ts).days for o in allo} == set(range(O["due_days"][0], O["due_days"][1] + 1))
+    assert all(ORD["per_day"][0] <= len(os_) <= ORD["per_day"][1] for _, os_ in days)
+    assert all(ORD["qty"][0] <= o.qty <= ORD["qty"][1] for o in allo)
+    assert {(o.due_ts - o.created_ts).days for o in allo} == set(range(ORD["due_days"][0], ORD["due_days"][1] + 1))
     assert {o.product for o in allo} == {"A", "B", "C"}
     assert 120 <= sum(o.qty for o in allo) / 60 <= 180            # 하루 평균 약 150개
 

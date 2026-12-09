@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -145,7 +144,8 @@ def test_tool_wear_raises_vibration():
 def test_product_c_draws_more_current():
     wos = [WorkOrder("A1", "LA", 1, "선반", "L-01", "A", 50), WorkOrder("C1", "LC", 1, "선반", "L-02", "C", 50)]
     sink = run(DAY, wos)
-    cur = lambda m: [r.value for r in sink.sensors if r.machine == m and r.metric == "spindle_current"]
+    def cur(m):
+        return [r.value for r in sink.sensors if r.machine == m and r.metric == "spindle_current"]
     assert sum(cur("L-02")) / len(cur("L-02")) > sum(cur("L-01")) / len(cur("L-01")) + 2
 
 

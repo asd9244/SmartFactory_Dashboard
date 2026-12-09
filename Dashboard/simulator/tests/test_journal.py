@@ -92,7 +92,8 @@ def test_restart_gives_same_output_as_never_stopping(tmp_path):
             receive(runner, j2, int(factory.now))
         runner.step()
 
-    rename = lambda sent: [(t, p.replace(j1.restored.run_id, "run")) for t, p in sent]
+    def rename(sent):
+        return [(t, p.replace(j1.restored.run_id, "run")) for t, p in sent]
     assert rename(first.sent + second.sent) == ref.sent
     # 내용이 실제로 있는지(빈 결과끼리 같은 것이 아님)
     events = [json.loads(p) for t, p in ref.sent if t.endswith("/event")]

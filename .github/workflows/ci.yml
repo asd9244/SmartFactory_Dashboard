@@ -1,0 +1,61 @@
+# CI(7일차, 결정 0031): GitHub에 올릴 때마다 깨끗한 컴퓨터에서 린트, 전체 테스트(DB 포함), 화면 빌드를 돌린다.
+# 결과는 저장소 커밋 옆 체크 표시와 Actions 탭에서 본다. 전체 공장을 띄워 보는 점검은 /check-done이 한다.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    name: 린트·테스트
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      db:   # DB 테스트용. docker-compose.yml의 db와 같은 이미지·시간대
+        image: timescale/timescaledb:2.17.2-pg17
+        env:
+          POSTGRES_USER: factory
+          POSTGRES_PASSWORD: factory
+          POSTGRES_DB: factory
+          TZ: Asia/Seoul
+          PGTZ: Asia/Seoul
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U factory -d factory"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://factory:factory@localhost:5432/postgres
+    defaults:
+      run:
+        working-directory: Dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"   # 컨테이너(docker/python.Dockerfile)와 같은 버전
+          enable-cache: true
+      - name: 의존성 설치
+        run: uv sync --all-packages --frozen
+      - name: 린트(ruff)
+        run: uv run ruff check .
+      - name: 테스트(pytest, DB 포함)
+        run: uv run pytest -q
+
+  frontend:
+    name: 화면 빌드
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: Dashboard/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"   # 화면 Dockerfile과 같은 버전
+          cache: npm
+          cache-dependency-path: Dashboard/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build

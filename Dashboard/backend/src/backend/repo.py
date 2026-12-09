@@ -277,9 +277,11 @@ JOIN LATERAL (SELECT e.ts FROM machine_event e WHERE e.machine_id = s.machine_id
     def work_orders(self, limit: int, machine_id: str | None = None, lot_id: str | None = None) -> list[dict]:
         where, args = [], []
         if machine_id:
-            where.append("w.machine_id = %s"); args.append(machine_id)
+            where.append("w.machine_id = %s")
+            args.append(machine_id)
         if lot_id:
-            where.append("w.lot_id = %s"); args.append(lot_id)
+            where.append("w.lot_id = %s")
+            args.append(lot_id)
         sql = (f"SELECT {_WO_COLS} FROM work_order w {_WO_PROGRESS} "
                + (f"WHERE {' AND '.join(where)} " if where else "")
                + "ORDER BY w.planned_start DESC, w.seq DESC LIMIT %s")
