@@ -23,8 +23,10 @@ class RealtimeRunner:
     def __init__(self, factory: Factory, speed: float, options: list[float],
                  on_tick: Callable[[float, float], None] | None = None,
                  on_submit: Callable[[float, Command], None] | None = None,
-                 on_pause: Callable[[float], None] | None = None, pause_heartbeat_s: float = 1.0) -> None:
+                 on_pause: Callable[[float], None] | None = None, pause_heartbeat_s: float = 1.0,
+                 hold: Callable[[], bool] | None = None) -> None:
         self.factory = factory
+        self.hold = hold                    # True인 동안 멈춤처럼 쉰다(저널에 안 적는다). 예: 게이트웨이가 없을 때
         self.on_pause = on_pause            # 멈춰 있는 동안 pause_heartbeat_s(현실 초)마다 부른다(살아 있다는 신호)
         self.pause_heartbeat_s = pause_heartbeat_s
         self._paused = False
@@ -107,9 +109,12 @@ class RealtimeRunner:
         ticks = 0
         ref_real = ref_sim = 0.0
         while not stop.is_set() and (max_ticks is None or ticks < max_ticks):
+            held = self.hold() if self.hold else False
             with self._lock:
-                paused = self._paused
-                if not paused and self._rebase:
+                paused = self._paused or held
+                if paused:
+                    self._rebase = True  # 다시 흐를 때 멈춘 시간만큼 따라잡으려 서두르지 않게
+                elif self._rebase:
                     ref_real, ref_sim, self._rebase = time.monotonic(), self.factory.now, False
                 speed = self._speed
             self._run_calls()

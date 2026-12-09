@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import threading
 import time
@@ -121,3 +122,78 @@ def test_repeated_same_value_is_still_delivered():
         server.stop()
     got = [b for v in via.by_topic.values() for b, _ in v]
     assert len(got) == 5
+
+
+def _gateway(port, capture):
+    """게이트웨이 하나를 스레드로 띄운다. 끄는 함수를 돌려준다."""
+    stop, holder = asyncio.Event(), {}
+
+    def gw():
+        async def go():
+            holder["loop"] = asyncio.get_running_loop()
+            await run(CFG, f"opc.tcp://127.0.0.1:{port}/factory/", capture.publish, stop)
+        asyncio.run(go())
+    th = threading.Thread(target=gw, daemon=True)
+    th.start()
+
+    def close():
+        while "loop" not in holder:
+            time.sleep(0.05)
+        holder["loop"].call_soon_threadsafe(stop.set)
+        th.join(10)
+    return close
+
+
+def _wait(cond, timeout):
+    deadline = time.monotonic() + timeout
+    while not cond() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return cond()
+
+
+def _events(*captures):
+    return {json.loads(b)["event_id"]: b for c in captures for t, v in c.by_topic.items()
+            if t.endswith("/event") for b, _ in v}
+
+
+def test_gateway_restart_loses_no_events():
+    """게이트웨이를 껐다 켜도 사건은 하나도 잃지 않는다(결정 0032). 끈 직후에 낸 사건은 아무도 못 받지만,
+    확인을 못 받았으므로 새 게이트웨이가 붙으면 다시 쓴다. 겹친 것은 사건 번호가 같아 하나로 센다."""
+    direct = Capture()
+    dsink = MqttSink(direct, CFG)
+    dsink.run_id = "run1"
+    for _ in _drive(dsink, 1440):
+        pass
+    want = _events(direct)
+
+    port = random.randint(48500, 48999)
+    server = OpcUaServer(CFG, f"opc.tcp://127.0.0.1:{port}/factory/")
+    server.start()
+    first, second = Capture(), Capture()
+    close_first = _gateway(port, first)
+    close_second = None
+    try:
+        assert _wait(lambda: server.alive, 20)
+        usink = OpcUaSink(Capture(), CFG, server)
+        usink.run_id = "run1"
+        steps = _drive(usink, 1440)
+        for t in steps:            # 앞 절반은 게이트웨이가 있을 때
+            server.flush()
+            if t >= 720:
+                break
+        close_first()              # 게이트웨이 꺼짐: 바로 뒤 사건은 받을 곳이 없다
+        for _ in steps:            # 나머지 절반(살아 있음이 끊기면 서버가 들고 기다린다)
+            pass
+        assert _wait(lambda: not server.alive, 5)
+        close_second = _gateway(port, second)
+        assert _wait(lambda: server.alive, 20)
+        server.flush()
+        assert _wait(lambda: server.unacked() == 0, 20)
+    finally:
+        if close_second:
+            close_second()
+        server.stop()
+    got = _events(first, second)
+    assert got.keys() == want.keys()
+    assert all(got[k] == want[k] for k in want)
+    assert server.resent > 0       # 끈 직후 사건을 실제로 다시 썼다

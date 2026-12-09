@@ -7,6 +7,14 @@
     값 변수 하나로 내면 같은 순간의 사건이 덮여 빠질 수 있어서다(docs/eval/6일차-트윈-OPC-UA-근거.md)
 공장 시각, 정답 표, 명령은 OPC UA를 거치지 않고 MQTT로 직접 다닌다.
 
+게이트웨이 확인(7일차, 결정 0032)
+- OPC UA 서버는 구독자가 없을 때 사건을 모아 두지 않는다. 게이트웨이가 다시 켜지는 몇 초 사이 사건 하나만 잃어도
+  LOT이 끝나지 않은 채 남고 주문이 출하되지 않는다. 그래서 게이트웨이가 Objects/GatewayBeat(살아 있음, 1씩 증가)와
+  Objects/GatewayAck(MQTT 브로커가 받았다고 확인한 마지막 사건 순번)를 ack_every_s마다 쓴다.
+- GatewayBeat가 ack_timeout_s 동안 안 바뀌면 alive = False: 쓰기를 멈추고(큐에 그대로 둔다), 공장 시간도 멈춘다(main).
+- 다시 붙으면 써 놓고 확인받지 못한 사건을 먼저 다시 쓴다. 같은 사건 번호라 수집기가 한 번만 저장한다.
+- 이어 돌리기 시각은 확인받지 못한 가장 이른 사건 앞까지만 적는다(safe_clock). 꺼졌다 켜져도 그 뒤를 다시 낸다.
+
 asyncua는 비동기 라이브러리라 서버를 자기 스레드의 이벤트 루프에서 돌린다. 공장 스레드는 sensor()/event()로
 큐에 넣기만 하고, 루프가 넣은 순서대로 하나씩 쓴다(순서 유지).
 """
@@ -15,7 +23,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 
 from asyncua import Server, ua
@@ -27,6 +38,8 @@ from .mqtt_io import MqttSink
 log = logging.getLogger(__name__)
 FOLDER = "Factory"
 EVENT_TYPE = "MachineEventType"
+BEAT_VAR = "GatewayBeat"
+ACK_VAR = "GatewayAck"
 ENABLED_ENV = "OPCUA_ENABLED"
 
 
@@ -52,6 +65,14 @@ class OpcUaServer:
         self._done = threading.Event()
         self._error: BaseException | None = None
         self._thread: threading.Thread | None = None
+        self.ack_timeout = float(s.get("ack_timeout_s", 2.0))
+        self.alive = False          # 게이트웨이가 살아 있다고 확인됨(공장 스레드가 읽는다)
+        self._ever_alive = False
+        self._last_beat: tuple[int, float] | None = None   # (값, 바뀐 현실 시각)
+        self._resend = False
+        self.resent = 0             # 다시 쓴 사건 수
+        self._lock = threading.Lock()
+        self._unacked: deque = deque()   # [순번, 공장 분, 설비, 내용, 썼는지] 순번 순
         self.server: Server | None = None
         self.written = 0
 
@@ -68,8 +89,25 @@ class OpcUaServer:
     def sensor(self, machine: str, metric: str, value: float, ts: datetime) -> None:
         self._loop.call_soon_threadsafe(self._q.put_nowait, ("s", machine, metric, value, ts))
 
-    def event(self, machine: str, payload: dict) -> None:
-        self._loop.call_soon_threadsafe(self._q.put_nowait, ("e", machine, json.dumps(payload, ensure_ascii=False)))
+    def event(self, machine: str, payload: dict, t: float | None = None) -> None:
+        text = json.dumps(payload, ensure_ascii=False)
+        entry = None
+        eid = str(payload.get("event_id", ""))
+        if "-" in eid and t is not None:
+            entry = [int(eid.rsplit("-", 1)[1]), float(t), machine, text, False]
+            with self._lock:
+                self._unacked.append(entry)
+        self._loop.call_soon_threadsafe(self._q.put_nowait, ("e", machine, text, entry))
+
+    def safe_clock(self, t: float) -> float:
+        """이어 돌리기 시각: 게이트웨이가 확인하지 않은 가장 이른 사건의 1분 앞까지만(그 뒤는 다시 켜면 다시 낸다)."""
+        with self._lock:
+            first = self._unacked[0][1] if self._unacked else t
+        return float(math.floor(min(t, first)))
+
+    def unacked(self) -> int:
+        with self._lock:
+            return len(self._unacked)
 
     def subscribed_items(self) -> int:
         """지금 구독 중인 항목 수(게이트웨이가 붙었는지 보는 데 쓴다)."""
@@ -120,6 +158,10 @@ class OpcUaServer:
                 gen = await srv.get_event_generator(etype, obj)
                 gen.event.SourceName = m
                 self._gens[m] = gen
+            self._beat_node = await srv.nodes.objects.add_variable(idx, BEAT_VAR, ua.Variant(0, ua.VariantType.Int64))
+            self._ack_node = await srv.nodes.objects.add_variable(idx, ACK_VAR, ua.Variant(0, ua.VariantType.Int64))
+            await self._beat_node.set_writable()
+            await self._ack_node.set_writable()
             self._loop, self._q = asyncio.get_running_loop(), asyncio.Queue()
         except BaseException as e:   # noqa: BLE001 - 시작한 쪽에 알린다
             self._error = e
@@ -127,19 +169,64 @@ class OpcUaServer:
             return
         async with srv:
             self._ready.set()
+            watch = asyncio.create_task(self._watch())
             while True:
                 item = await self._q.get()
                 try:
                     if item is None:
                         break
+                    while not self.alive:   # 게이트웨이가 없으면 쓰지 않고 들고 기다린다(잃지 않게)
+                        await asyncio.sleep(0.05)
+                    if self._resend:
+                        await self._resend_unacked()
                     await self._write(item)
                 except Exception:   # noqa: BLE001 - 한 건이 실패해도 서버는 계속
                     log.exception("OPC UA 쓰기 실패: %r", item[:3])
                 finally:
                     self._q.task_done()
+            watch.cancel()
         self._done.set()
 
+    async def _watch(self) -> None:
+        """게이트웨이가 쓰는 살아 있음·확인 순번을 읽는다."""
+        while True:
+            try:
+                beat = int(await self._beat_node.read_value())
+                ack = int(await self._ack_node.read_value())
+            except Exception:   # noqa: BLE001 - 읽기 한 번 실패는 다음에 다시
+                await asyncio.sleep(0.1)
+                continue
+            now = time.monotonic()
+            if self._last_beat is None or beat != self._last_beat[0]:
+                self._last_beat = (beat, now)
+                with self._lock:
+                    while self._unacked and self._unacked[0][4] and self._unacked[0][0] <= ack:
+                        self._unacked.popleft()
+            alive = beat > 0 and now - self._last_beat[1] < self.ack_timeout
+            if alive and not self.alive:
+                if self._ever_alive:
+                    self._resend = True
+                    self._q.put_nowait(("r",))   # 큐가 비어 있어도 쓰는 쪽이 깨어나 다시 쓰게(새 것보다 먼저)
+                    log.info("엣지 게이트웨이가 다시 붙음: 공장 시간을 다시 흐르게 합니다(확인 못 받은 사건 %d건 다시 보냄)",
+                             sum(1 for e in list(self._unacked) if e[4]))
+                self._ever_alive = True
+            elif not alive and self.alive:
+                log.warning("엣지 게이트웨이 응답이 %g초 없음: 다시 붙을 때까지 공장 시간을 멈춥니다(사건을 잃지 않게)",
+                            self.ack_timeout)
+            self.alive = alive
+            await asyncio.sleep(0.1)
+
+    async def _resend_unacked(self) -> None:
+        self._resend = False
+        with self._lock:
+            again = [e for e in self._unacked if e[4]]
+        for e in again:
+            await self._trigger(e[2], e[3])
+            self.resent += 1
+
     async def _write(self, item) -> None:
+        if item[0] == "r":   # 다시 쓰기 신호: 위에서 이미 다시 썼다
+            return
         if item[0] == "s":
             _, m, metric, value, ts = item
             var = self._vars.get((m, metric))
@@ -149,12 +236,17 @@ class OpcUaServer:
             await var.write_value(ua.DataValue(ua.Variant(float(value), ua.VariantType.Double),
                                                SourceTimestamp=ts, ServerTimestamp=datetime.now(timezone.utc)))
         else:
-            _, m, payload = item
-            gen = self._gens[m]
-            gen.event.Payload = payload
-            gen.event.Message = ua.LocalizedText(json.loads(payload).get("type", ""))
-            await gen.trigger()
+            _, m, payload, entry = item
+            await self._trigger(m, payload)
+            if entry is not None:
+                entry[4] = True
         self.written += 1
+
+    async def _trigger(self, m: str, payload: str) -> None:
+        gen = self._gens[m]
+        gen.event.Payload = payload
+        gen.event.Message = ua.LocalizedText(json.loads(payload).get("type", ""))
+        await gen.trigger()
 
 
 class OpcUaSink(MqttSink):
@@ -180,4 +272,4 @@ class OpcUaSink(MqttSink):
             return
         self.published += 1
         self.ua_sent += 1
-        self.ua.event(e.machine, self.event_payload(e))
+        self.ua.event(e.machine, self.event_payload(e), e.t)

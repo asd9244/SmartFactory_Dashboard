@@ -79,3 +79,25 @@ def test_call_runs_in_factory_thread_even_when_paused():
     stop.set()
     th.join()
     assert got == [("factory", 0)]
+
+
+def test_hold_stops_time_like_pause_without_changing_pause_state():
+    """게이트웨이가 없을 때(hold)는 멈춤처럼 공장 시각이 서지만, 사용자가 누른 멈춤 상태는 그대로다(결정 0032)."""
+    gate = {"held": False}
+    beats = []
+    runner = RealtimeRunner(Factory(CFG, ListSink()), 60, CFG.speed_options,
+                            on_pause=beats.append, pause_heartbeat_s=0.05, hold=lambda: gate["held"])
+    stop = threading.Event()
+    th = threading.Thread(target=runner.run, args=(stop,))
+    th.start()
+    time.sleep(0.2)
+    gate["held"] = True
+    time.sleep(0.1)
+    t_held = runner.factory.now
+    time.sleep(0.4)
+    assert runner.factory.now == t_held and len(beats) >= 3 and not runner.paused
+    gate["held"] = False
+    time.sleep(0.3)
+    stop.set()
+    th.join()
+    assert 5 < runner.factory.now - t_held < 30   # 멈춘 동안을 따라잡으려 몰아서 가지 않는다

@@ -4,7 +4,9 @@
 - 센서: 변수 구독. 값이 같아도 원천 시각이 바뀌면 알리게 한다(설비가 쉴 때 같은 값이 이어질 수 있다).
   구독을 만들면 서버가 지금 값을 한 번 보내 주는데, 그건 이미 낸 값(또는 처음 값)이라 내지 않는다
 - 사건: 이벤트 구독. Payload가 MQTT로 보낼 JSON 그대로다
-연결이 끊기면 다시 붙는다. 끊긴 동안의 값은 잃는다(OPC UA 서버는 구독자가 없을 때 값을 모아 두지 않는다).
+연결이 끊기면 다시 붙는다. 끊긴 동안의 센서값은 잃는다(OPC UA 서버는 구독자가 없을 때 값을 모아 두지 않는다).
+사건은 잃지 않는다(7일차, 결정 0032): ack_every_s마다 서버의 GatewayBeat(살아 있음)와 GatewayAck(브로커가 받았다고
+확인한 마지막 사건 순번)를 쓴다. 시뮬레이터는 이게 끊기면 공장 시간을 멈추고, 다시 붙으면 확인 못 받은 사건을 다시 쓴다.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import json
 import logging
 import os
 import signal
+from collections import deque
 from datetime import timezone
 from pathlib import Path
 from typing import Callable
@@ -22,7 +25,7 @@ from asyncua import Client, ua
 from simulator import config, errlog
 from simulator.config import FactoryConfig
 from simulator.mqtt_io import QOS_EVENT, QOS_SENSOR, connect, machine_topic
-from simulator.opcua_io import EVENT_TYPE, FOLDER, settings
+from simulator.opcua_io import ACK_VAR, BEAT_VAR, EVENT_TYPE, FOLDER, settings
 
 log = logging.getLogger("gateway")
 Publish = Callable[[str, str, int], None]
@@ -38,6 +41,8 @@ class Bridge:
         self.where: dict = {}        # 노드 ID -> (설비, 센서)
         self.seen: set = set()       # 첫 알림(지금 값)을 받은 노드
         self.sensors = self.events = 0
+        self.ack = 0                 # 브로커가 받았다고 확인한 마지막 사건 순번
+        self._pending: deque = deque()   # (순번, 발행 결과) 발행한 순서대로
 
     def datachange_notification(self, node, val, data) -> None:
         nid = node.nodeid
@@ -53,8 +58,23 @@ class Bridge:
         self.sensors += 1
 
     def event_notification(self, ev) -> None:
-        self.publish(machine_topic(self.cfg, ev.SourceName, "event"), ev.Payload, QOS_EVENT)
+        info = self.publish(machine_topic(self.cfg, ev.SourceName, "event"), ev.Payload, QOS_EVENT)
         self.events += 1
+        try:
+            seq = int(str(json.loads(ev.Payload)["event_id"]).rsplit("-", 1)[1])
+        except (ValueError, KeyError, TypeError, IndexError):
+            return
+        self._pending.append((seq, info))
+
+    def acked(self) -> int:
+        """브로커가 받았다고 확인한(QoS1 PUBACK) 사건까지의 순번. 발행 결과가 없으면(시험) 바로 확인으로 본다."""
+        while self._pending:
+            seq, info = self._pending[0]
+            if info is not None and not info.is_published():
+                break
+            self._pending.popleft()
+            self.ack = max(self.ack, seq)
+        return self.ack
 
     def status_change_notification(self, status) -> None:
         log.warning("OPC UA 구독 상태 변화: %s", status)
@@ -93,12 +113,20 @@ async def run(cfg: FactoryConfig, endpoint: str, publish: Publish, stop: asyncio
         try:
             async with client:
                 await subscribe(client, bridge, cfg)
+                ns = await client.get_namespace_index(settings(cfg).get("namespace", "urn:smartfactory:cnc"))
+                beat_node = await client.nodes.objects.get_child(f"{ns}:{BEAT_VAR}")
+                ack_node = await client.nodes.objects.get_child(f"{ns}:{ACK_VAR}")
+                every = float(settings(cfg).get("ack_every_s", 0.5))
                 if on_ready:
                     on_ready()
+                beat = 0
                 while not stop.is_set():
                     await client.check_connection()
+                    beat += 1   # 확인 순번을 먼저 쓴다: 시뮬레이터는 살아 있음이 바뀔 때 확인 순번을 읽는다
+                    await ack_node.write_value(ua.Variant(bridge.acked(), ua.VariantType.Int64))
+                    await beat_node.write_value(ua.Variant(beat, ua.VariantType.Int64))
                     try:
-                        await asyncio.wait_for(stop.wait(), 1.0)
+                        await asyncio.wait_for(stop.wait(), every)
                     except TimeoutError:
                         pass
         except (OSError, TimeoutError, ua.UaError, asyncio.CancelledError, ConnectionError) as e:
@@ -123,8 +151,8 @@ def main() -> None:
     endpoint = os.environ.get("OPCUA_ENDPOINT", "opc.tcp://localhost:4840/factory/")
     mq = connect(os.environ.get("MQTT_HOST", "localhost"), int(os.environ.get("MQTT_PORT", "1883")), "edge-gateway")
 
-    def publish(topic: str, body: str, qos: int) -> None:
-        mq.publish(topic, body, qos=qos)
+    def publish(topic: str, body: str, qos: int):
+        return mq.publish(topic, body, qos=qos)   # 발행 결과(브로커 확인 여부)를 사건 확인에 쓴다
 
     async def go() -> None:
         stop = asyncio.Event()

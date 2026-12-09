@@ -63,13 +63,14 @@ def main() -> None:
     def on_tick(t: float, s: float) -> None:
         if int(t) % clock_every == 0:
             sink.clock(t, s)
-        if journal:
-            journal.clock(t)  # 이 시각 앞까지는 발행을 마쳤다
+        if journal:  # 이 시각 앞까지는 발행을 마쳤다(OPC UA면 게이트웨이가 확인한 사건 앞까지만)
+            journal.clock(ua_server.safe_clock(t) if ua_server else t)
 
     # 멈춘 동안에는 1초마다 배속 0(= 멈춤)으로 공장 시각을 알린다. 화면은 이것으로 멈춘 것을 안다
     runner = RealtimeRunner(factory, speed, cfg.speed_options, on_tick=on_tick,
                             on_submit=journal.submitted if journal else None,
-                            on_pause=lambda t: sink.clock(t, 0))
+                            on_pause=lambda t: sink.clock(t, 0),
+                            hold=(lambda: not ua_server.alive) if ua_server else None)
     if journal and journal.restored.paused:   # 멈춘 채로 꺼졌으면 멈춘 채로 켠다
         runner.set_paused(True)
     if journal:
@@ -151,7 +152,11 @@ def main() -> None:
              " (멈춘 채로)" if runner.paused else "")
     runner.run(stop)
     if ua_server:
-        ua_server.flush()
+        if ua_server.alive:   # 게이트웨이가 없으면 기다려도 못 보낸다(이어 돌리기 시각이 그 앞이라 다음에 다시 낸다)
+            try:
+                ua_server.flush()
+            except TimeoutError:
+                log.warning("끄기 전에 OPC UA로 다 내지 못함: 다음에 켤 때 다시 냅니다")
         ua_server.stop()
     if journal:
         journal.close()

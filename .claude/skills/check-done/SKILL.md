@@ -48,7 +48,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
    - 재스케줄: 다시 계획 요청 POST(backend 코드에서 찾는다)를 보내고 2초 안에 스케줄 API의 가장 최근 재스케줄 이유가 사용자 요청으로 바뀌는지 본다.
    - 생산 흐름: `/api/flow`의 단계(stages) LOT 수 합이 요약의 진행 중 LOT 수와 같은지. 공정 하나(설정의 processes)로 `/api/flow/stage/<공정>`, 확인할 것 목록이나 주문 API에서 고른 주문 하나로 `/api/flow/orders/<주문 ID>`가 200인지 본다.
    - 예지보전: `/api/pdm`의 `enabled`가 true이고, 30초 뒤 DB에서 실시간 기간(설정의 start_time 이후) 점수 줄이 늘어나는지 본다.
-   - 수집 경로(OPC UA, 6일차): 설정의 `opcua.enabled`가 true면 엣지 게이트웨이 로그에 "구독:" 줄이 있는지, 위 DB 확인에서 센서 행이 늘어나는지 본다. 게이트웨이를 `restart`하고 15초 뒤 센서 행이 다시 늘어나는지 본다(끊긴 몇 초는 잃는 게 정상).
+   - 수집 경로(OPC UA, 6일차): 설정의 `opcua.enabled`가 true면 엣지 게이트웨이 로그에 "구독:" 줄이 있는지, 위 DB 확인에서 센서 행이 늘어나는지 본다. 게이트웨이를 `restart`하고 15초 뒤 센서 행이 다시 늘어나는지, 시뮬레이터 로그에 "응답이 2초 없음"(공장 시간 멈춤)과 "다시 붙음"이 있는지 본다(결정 0032). 그다음 `docker compose -p sf-check cp simulator:/state <임시 폴더>/state`로 기록을 복사해 `Dashboard/`에서 `uv run python scripts/backfill_lost_events.py <임시 폴더>/state postgresql://factory:factory@localhost:5432/factory`(확인만)를 돌려 "내용 다름 0, DB에만 있음 0, DB에 없음 0"인지 본다(잃은 사건이 없고, 다시 돌린 결과가 DB와 같다).
    - 디지털 트윈: `/api/twin/options`에서 조건 하나와 가장 짧은 기간을 골라 실험 시작 POST(backend 코드에서 찾는다)를 보내고, `/api/twin/runs/latest`가 2분 안에 `done`이 되며 현재 조건·바꾼 조건 결과가 둘 다 있는지 본다. 끝나면 `/api/twin/runs/latest/replay`가 200이고 두 조건 모두 `lots`·`states`가 비어 있지 않은지 본다(배치도 재생 자료, 결정 0027). `error`면 그 내용을 적는다.
    - 창고 현황(결정 0028): `/api/warehouse`가 200이고 `racks`가 설정 `warehouse`의 랙 수와 같은지, 자재 팔레트 수량 합이 `/api/stock`의 자재 재고와 같은지 본다. 30초 뒤 다시 읽어 `moves`의 마지막 `seq`가 늘었는지 본다.
    - 오류 기록(결정 0029): `/api/errors`가 200인지. 엣지 게이트웨이를 `restart`한 뒤(수집 경로 확인과 같이 해도 된다) 20초 안에 `service`가 `edge-gateway`인 줄이 새로 생기고 `factory_ts`가 비어 있지 않은지 본다. `docker inspect`로 서비스 하나의 로그 설정이 `max-size` 10m인지 본다.
