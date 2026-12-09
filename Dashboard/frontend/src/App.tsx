@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type MachineInfo, type SimSettings } from "./api";
 import { ControlPage } from "./ControlPage";
 import { EquipmentPage } from "./EquipmentPage";
+import { ListRows } from "./Fold";
 import { FlowPage } from "./FlowPage";
 import { MainPage } from "./MainPage";
 import { OrdersPage } from "./OrdersPage";
@@ -75,6 +76,7 @@ export default function App() {
           </div>
         </div>
       </div>
+      <ListRows.Provider value={sim?.list_rows ?? 10}>
       <main>
         {page !== "flow" && <>
           <h1>{info.label}</h1>
@@ -86,13 +88,14 @@ export default function App() {
         {page === "flow" && <FlowPage path={path.slice(1)} />}
         {page === "status" && <StatusPage />}
         {page === "equipment" && machines.length > 0 && <EquipmentPage machines={machines} live={live.data?.machines} />}
-        {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} />}
+        {page === "work" && <WorkPage machineIds={machines.map((m) => m.id)} defectAlert={sim?.lot_defect_alert} />}
         {page === "orders" && <OrdersPage />}
         {page === "schedule" && <SchedulePage />}
         {page === "twin" && <TwinPage />}
         {page === "sensor" && machines.length > 0 && <SensorPage machines={machines} sim={sim} />}
         {page === "control" && machines.length > 0 && <ControlPage machines={machines} />}
       </main>
+      </ListRows.Provider>
     </div>
   );
 }

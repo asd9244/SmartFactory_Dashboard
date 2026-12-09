@@ -1,6 +1,7 @@
 """설비 상세 화면용 API(4일차): 이상 점수, RUL, 고장 근거, 알람 이력, MTBF·MTTR, 계획 보전 명령."""
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime, timedelta
 
@@ -209,3 +210,90 @@ def maintenance(machine_id: str, req: MaintenanceRequest, request: Request, cfg=
     except (ConnectionError, RuntimeError, ValueError) as e:
         raise HTTPException(503, f"시뮬레이터에 명령을 보내지 못했습니다: {e}") from e
     return {"cmd_id": cmd_id}
+
+
+# ---- 센서 경보 기준(센서 화면 설명) ----
+class ProductLimit(BaseModel):
+    product: str
+    usual: float | None          # 평소 값(새 공구, 충분히 데워진 상태)
+    caution: float | None        # 주의 기준 = 평소 값 + 모델의 주의 폭
+    usual_worn: float | None     # 공구 교체 직전의 평소 값(공구 마모가 영향을 주는 센서만)
+    low: float | None = None     # 검사 외경: 합격 범위
+    high: float | None = None
+
+
+class SensorLimit(BaseModel):
+    metric: str
+    label: str
+    unit: str
+    products: list[ProductLimit]
+    margin: float | None         # 주의 폭(평소 값보다 이만큼 높으면 기준 넘음). 제품 공통
+    hours: int | None            # 1시간 평균이 기준을 이 시간(가공) 연속 넘으면 주의
+    raw_limit: float | None      # 비교 기준(제품 구분 없는 고정 상한)
+    signs: list[str]             # 이 센서에 나타나는 고장·이상 조짐
+
+
+def _signs(cfg, process: str, metric: str, unit: str) -> list[str]:
+    raw, f = cfg.raw, cfg.raw.get("faults") or {}
+    out = []
+    tool = raw.get("tool") or {}
+    if process in tool.get("processes", []) and metric in tool.get("sensor_gain", {}):
+        g = tool["sensor_gain"][metric]
+        at = g * tool["replace_every"] / tool["life_mean"]
+        out.append(f"공구 마모: 공구가 닳을수록 조금씩 오릅니다. 교체 직전(마모 {tool['replace_every']})에는 약 +{at:.2f}{unit}, "
+                   f"수명 한계에서는 +{g:g}{unit}. 한계를 넘긴 공구는 불량 확률이 {tool['over_limit']['defect_rate'] * 100:g}%p 늘어납니다. "
+                   f"공구 마모는 평소 값에 포함되어 있어 주의를 내지 않습니다(정해진 개수마다 교체).")
+    b = f.get("bearing") or {}
+    if process in b.get("processes", []) and metric in b.get("sensor_gain", {}):
+        g, k = b["sensor_gain"][metric], b["curve"]
+        part = lambda p: g * (math.exp(k * p) - 1) / (math.exp(k) - 1)  # noqa: E731  시뮬레이터와 같은 곡선
+        out.append(f"베어링 마모(고장 원인): 수명이 다가올수록 점점 빠르게 커집니다. 평소보다 수명 50%에서 +{part(0.5):.2f}{unit}, "
+                   f"80%에서 +{part(0.8):.2f}{unit}, 고장 직전 +{g:g}{unit}. 주의 기준을 넘는 때가 조짐입니다.")
+    c = f.get("cooling") or {}
+    if process in c.get("processes", []) and metric == "coolant_temp":
+        lo, hi = c["rise_hours"]
+        out.append(f"냉각 이상(고장 원인): 시작되면 가공 {lo:g}~{hi:g}시간에 걸쳐 서서히 올라 평소보다 +{c['temp_rise']:g}{unit}에 이르면 "
+                   f"설비가 멈춥니다. +{c['temp_rise'] * c['defect_from']:g}{unit}를 넘으면 불량 확률이 {c['defect_rate'] * 100:g}%p 늘어납니다.")
+    if metric == "diameter":
+        tol = (raw.get("inspection") or {}).get("tolerance_mm")
+        out.append(f"제품마다 정해진 외경에서 ±{tol:g}{unit}를 벗어나면 불합격입니다. 공구 한계 초과·냉각 이상 때 불합격이 늘어납니다.")
+    if not out:
+        out.append("이 센서와 이어진 고장 원인은 없습니다. 제품과 가동 이력(얼마나 오래 돌아 데워졌나)에 따라 오르내립니다.")
+    return out
+
+
+@router.get("/machines/{machine_id}/sensor-limits", response_model=list[SensorLimit])
+def sensor_limits(machine_id: str, cfg=Depends(get_cfg), pdm=Depends(get_pdm)):
+    """센서별 경보 기준: 제품별 평소 값과 주의 기준(지금 쓰는 예지보전 모델 값), 고장 원인별 조짐 설명."""
+    m = cfg.machine(machine_id)
+    if m is None:
+        raise HTTPException(404, f"설비 없음: {machine_id}")
+    model = pdm.model if (pdm and pdm.enabled) else None
+    tool = cfg.raw.get("tool") or {}
+    out = []
+    for metric, p in m.sensors.items():
+        unit = p.get("unit", "")
+        coef = model.coef.get(machine_id, {}).get(metric) if model else None
+        margin = model.thr[machine_id][metric] if coef is not None else None
+        worn = m.process in tool.get("processes", []) and metric in tool.get("sensor_gain", {})
+        prods = []
+        for prod, info in cfg.products.items():
+            if metric == "diameter":
+                tol = (cfg.raw.get("inspection") or {}).get("tolerance_mm", 0.0)
+                d = float(info["diameter_mm"])
+                prods.append(ProductLimit(product=prod, usual=d, caution=None, usual_worn=None, low=d - tol, high=d + tol))
+                continue
+            usual = model.usual(machine_id, metric, prod) if coef is not None else None
+            n = tool["replace_every"] / tool["wear_per_piece"].get(prod, 1.0) if worn else None
+            prods.append(ProductLimit(
+                product=prod, usual=usual, caution=None if usual is None else usual + margin,
+                usual_worn=model.usual(machine_id, metric, prod, n) if (worn and coef is not None) else None))
+        hours = None
+        if model is not None and coef is not None:
+            consec = model.cfg["consecutive"]
+            hours = int(consec.get(metric, consec.get("default", 3)))
+        out.append(SensorLimit(
+            metric=metric, label=p.get("label", metric), unit=unit, products=prods, margin=margin, hours=hours,
+            raw_limit=model.raw_thr.get(machine_id, {}).get(metric) if model else None,
+            signs=_signs(cfg, m.process, metric, unit)))
+    return out

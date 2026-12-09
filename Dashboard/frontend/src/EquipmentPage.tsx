@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type MachineInfo, type MachineStatus, type Point } from "./api";
+import { useFold } from "./Fold";
 import { CAUSE, LEVELS, MAINT_KINDS, stateInfo } from "./labels";
 import { SensorChart } from "./SensorChart";
 import { formatFactoryTime } from "./time";
@@ -27,6 +28,8 @@ export function EquipmentPage({ machines, live }: { machines: MachineInfo[]; liv
   const maint = machine ? MAINT_KINDS[machine.process] : undefined;
   const error = pdm.error ?? hist.error ?? alarms.error ?? rel.error;
   const scorePoints: Point[] = (hist.data ?? []).map((p) => ({ ts: p.ts, value: p.score }));
+  const histFold = useFold((hist.data ?? []).slice(-24).reverse());
+  const alarmFold = useFold((alarms.data ?? []).slice(0, 50));
 
   const doMaintain = async () => {
     if (!machineId || !maint) return;
@@ -123,17 +126,18 @@ export function EquipmentPage({ machines, live }: { machines: MachineInfo[]; liv
           센서마다 "이 제품·이 공구 상태면 평소 이 정도"를 빼고 남은 값(잔차)을 주의 기준으로 나눈 것 중 가장 큰 값.
           주의 = 기준을 연속으로 넘음(진동 3시간, 냉각수 온도 2시간). 수리·보전 직후 3시간은 안정화 중이라 경보를 내지 않습니다.
         </p>
-        {showTable ? (
+        {showTable ? (<>
           <table>
             <thead><tr><th>공장 시각</th><th>이상 점수</th><th>경보</th><th>RUL(가공h)</th></tr></thead>
             <tbody>
-              {(hist.data ?? []).slice(-24).reverse().map((p) => (
+              {histFold.shown.map((p) => (
                 <tr key={p.ts}><td>{formatFactoryTime(p.ts)}</td><td>{p.score.toFixed(2)}</td>
                   <td>{LEVELS[p.level].icon} {LEVELS[p.level].label}</td><td>{p.rul_run_h?.toFixed(0) ?? "—"}</td></tr>
               ))}
             </tbody>
           </table>
-        ) : (
+          {histFold.toggle}
+        </>) : (
           <SensorChart points={scorePoints} label="이상 점수" unit="" refLine={{ value: 1, label: "주의 기준" }}
                        gapMs={6 * 3600_000} />
         )}
@@ -143,16 +147,17 @@ export function EquipmentPage({ machines, live }: { machines: MachineInfo[]; liv
 
       <section className="card">
         <h2>알람 이력 <span className="sub">최근 60일, 최근 것부터</span></h2>
-        {(alarms.data ?? []).length === 0 ? <p className="sub">없음</p> : (
+        {(alarms.data ?? []).length === 0 ? <p className="sub">없음</p> : (<>
           <table>
             <thead><tr><th>공장 시각</th><th>내용</th></tr></thead>
             <tbody>
-              {alarms.data!.slice(0, 50).map((a, i) => (
+              {alarmFold.shown.map((a, i) => (
                 <tr key={`${a.ts}-${i}`}><td>{formatFactoryTime(a.ts)}</td><td>{a.text}</td></tr>
               ))}
             </tbody>
           </table>
-        )}
+          {alarmFold.toggle}
+        </>)}
       </section>
     </>
   );

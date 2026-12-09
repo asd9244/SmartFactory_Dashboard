@@ -27,7 +27,7 @@ def _key(item: Command) -> str:
     return item.cmd_id if isinstance(item, FaultCommand) else item.wo_id
 
 
-NOT_SIMULATOR = ("twin", "opcua")   # 공장 결과에 영향이 없는 설정 절(트윈, 수집 경로). 바꿔도 이어 돌린 결과가 같으므로 지문에서 뺀다
+NOT_SIMULATOR = ("twin", "opcua", "screen")   # 공장 결과에 영향이 없는 설정 절(트윈, 수집 경로, 화면 표시). 바꿔도 이어 돌린 결과가 같으므로 지문에서 뺀다
 
 
 def config_fingerprint(raw: dict) -> str:

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
 
-from .features import HourRow, Mark
+from .features import PRODUCTS, THERMAL_TAU_MIN, HourRow, Mark
 
 DEFAULTS = {
     "normal": {"after_replace_hours": 40, "before_failure_hours": 60, "settle_hours": 3},
@@ -179,6 +179,19 @@ class PdmModel:
             model.mean_rul_gated[cause] = float(np.median(labels))
             model.n_train_rul[cause] = len(labels)
         return model
+
+    def usual(self, machine: str, metric: str, product: str, tool_count: float = 0.0) -> float | None:
+        """기준선이 말하는 "평소 값": 이 제품만 충분히 오래 돌려 데워진 상태, 공구 교체 뒤 tool_count개 가공."""
+        c = self.coef.get(machine, {}).get(metric)
+        if c is None or product not in PRODUCTS:
+            return None
+        i = PRODUCTS.index(product)
+        x = np.zeros(len(c))
+        x[i] = 1.0
+        x[len(PRODUCTS) + i] = tool_count
+        for j in range(len(THERMAL_TAU_MIN)):
+            x[2 * len(PRODUCTS) + len(PRODUCTS) * j + i] = 1.0
+        return float(x @ c)
 
     def residuals(self, r: HourRow) -> dict[str, float]:
         x = np.array(r.x)

@@ -56,6 +56,8 @@ class SimSettings(BaseModel):
     speed_options: list[float]
     handover_min: int
     shifts: list[ShiftInfo]
+    lot_defect_alert: float     # LOT 불량률이 이 값을 넘으면 빨간색(설정 screen 절)
+    list_rows: int              # 긴 표에서 처음 보이는 줄 수
 
 
 class SpeedRequest(BaseModel):
@@ -157,6 +159,8 @@ def sim_settings():
         handover_min=CFG.handover_min,
         shifts=[ShiftInfo(name=s.name, start=f"{s.start_min // 60:02d}:{s.start_min % 60:02d}", hours=s.minutes / 60)
                 for s in CFG.shifts],
+        lot_defect_alert=float((CFG.raw.get("screen") or {}).get("lot_defect_alert", 0.05)),
+        list_rows=int((CFG.raw.get("screen") or {}).get("list_rows", 10)),
     )
 
 

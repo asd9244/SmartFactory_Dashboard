@@ -57,3 +57,50 @@ def test_normal_machines_rarely_alarm(trained):
     lathe_scores = [s for s in scores if s.machine in lathes]
     assert lathe_scores
     assert sum(s.alarm for s in lathe_scores) / len(lathe_scores) < 0.01
+
+
+def test_usual_value_matches_sensor_profile(trained):
+    """평소 값(새 공구, 데워진 상태)은 설정의 제품별 기본값과 거의 같고, 공구가 닳으면 진동의 평소 값이 오른다."""
+    cfg, _, model, _ = trained
+    prof = cfg.raw["sensor_profiles"]
+    for mid, metric, key in (("L-01", "spindle_current", "base"), ("M-01", "spindle_temp", "running"),
+                             ("G-01", "coolant_temp", "running")):
+        process = cfg.machine(mid).process
+        for p in ("A", "B", "C"):
+            assert model.usual(mid, metric, p) == pytest.approx(prof[process][metric][key][p], abs=0.15)
+    assert model.usual("L-01", "vibration_rms", "A", 200) > model.usual("L-01", "vibration_rms", "A") + 0.3
+    assert model.usual("Q-01", "diameter", "A") is None
+
+
+def test_sensor_limits_api(trained):
+    """센서 화면의 경보 기준: 주의 기준 = 평소 값 + 모델의 주의 폭, 고장 원인별 조짐 문장(설정 값에서 만든다)."""
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from backend.app import app
+
+    _, _, model, _ = trained
+    app.state.repo, app.state.commander, app.state.start_mes_loop = object(), object(), False
+    app.state.pdm = SimpleNamespace(enabled=True, model=model)
+    try:
+        with TestClient(app) as c:
+            m01 = {x["metric"]: x for x in c.get("/api/machines/M-01/sensor-limits").json()}
+            g01 = {x["metric"]: x for x in c.get("/api/machines/G-01/sensor-limits").json()}
+            q01 = {x["metric"]: x for x in c.get("/api/machines/Q-01/sensor-limits").json()}
+            assert c.get("/api/machines/X-9/sensor-limits").status_code == 404
+            sim = c.get("/api/sim").json()
+    finally:
+        del app.state.repo, app.state.commander, app.state.start_mes_loop, app.state.pdm
+    v = m01["vibration_rms"]
+    assert v["hours"] == 3 and v["margin"] == pytest.approx(model.thr["M-01"]["vibration_rms"])
+    for p in v["products"]:
+        assert p["caution"] == pytest.approx(p["usual"] + v["margin"])
+        assert p["usual_worn"] > p["usual"]
+    assert any("베어링" in s and "+2" in s for s in v["signs"])
+    assert any("공구 마모" in s for s in v["signs"])
+    assert m01["spindle_temp"]["products"][0]["usual_worn"] is None
+    assert g01["coolant_temp"]["hours"] == 2 and any("+12" in s for s in g01["coolant_temp"]["signs"])
+    a = next(p for p in q01["diameter"]["products"] if p["product"] == "A")
+    assert (a["low"], a["high"]) == (pytest.approx(19.98), pytest.approx(20.02))
+    assert sim["lot_defect_alert"] == 0.05 and sim["list_rows"] == 10

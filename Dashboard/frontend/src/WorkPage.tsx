@@ -1,34 +1,98 @@
 import { useState } from "react";
 import { api, type Lot, type WorkOrder } from "./api";
+import { useFold } from "./Fold";
 import { LOT_STATUS, WO_STATUS, pct } from "./labels";
 import { formatShort } from "./time";
 import { usePoll } from "./usePoll";
 
 const POLL_MS = 2000;
+const LOT_LIMIT = 100;   // 최근 LOT 이만큼을 받아 화면에서 정렬·거르기
+
+type SortKey = "lot" | "order" | "product" | "qty" | "steps" | "good" | "failed" | "rate" | "due" | "status";
+const STATUS_ORDER: Record<string, number> = { WAITING: 0, RUNNING: 1, DONE: 2 };
+const rate = (l: Lot) => (l.inspected ? l.failed / l.inspected : null);
+const SORT_VALUE: Record<SortKey, (l: Lot) => string | number | null> = {
+  lot: (l) => l.lot_id, order: (l) => l.order_id, product: (l) => l.product, qty: (l) => l.qty,
+  steps: (l) => l.steps_done, good: (l) => l.good, failed: (l) => l.failed, rate,
+  due: (l) => l.due_ts, status: (l) => STATUS_ORDER[l.status] ?? 9,
+};
 
 // 작업지시·실적: LOT 목록과 진행, LOT 추적, 설비별 작업지시
-export function WorkPage({ machineIds }: { machineIds: string[] }) {
-  const lots = usePoll(() => api.lots(100), POLL_MS);
+export function WorkPage({ machineIds, defectAlert = 0.05 }: { machineIds: string[]; defectAlert?: number }) {
+  const lots = usePoll(() => api.lots(LOT_LIMIT), POLL_MS);
   const [selected, setSelected] = useState<string>();
   const [machine, setMachine] = useState<string>("");
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>();
+  const [status, setStatus] = useState("");
+  const [product, setProduct] = useState("");
+  const [overOnly, setOverOnly] = useState(false);
+
+  const all = lots.data ?? [];
+  const products = [...new Set(all.map((l) => l.product))].sort();
+  const over = (l: Lot) => (rate(l) ?? 0) > defectAlert;
+  let rows = all.filter((l) => (!status || l.status === status) && (!product || l.product === product) && (!overOnly || over(l)));
+  if (sort) {
+    const f = SORT_VALUE[sort.key];
+    // 값이 없는 줄(검사 전 불량률 등)은 정렬 방향과 상관없이 맨 아래
+    rows = [...rows].sort((a, b) => {
+      const x = f(a), y = f(b);
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+      const c = x < y ? -1 : x > y ? 1 : 0;
+      return sort.desc ? -c : c;
+    });
+  }
+  const fold = useFold(rows);
+  // 같은 열을 다시 누르면 방향이 바뀌고, 세 번째에는 정렬을 끈다(받은 순서 = 최근 LOT부터)
+  const clickSort = (key: SortKey) =>
+    setSort((s) => (s?.key !== key ? { key, desc: true } : s.desc ? { key, desc: false } : undefined));
+  const th = (key: SortKey, label: string, num = false) => (
+    <th className={num ? "num" : undefined} aria-sort={sort?.key === key ? (sort.desc ? "descending" : "ascending") : undefined}>
+      <button className="sort" onClick={() => clickSort(key)} title="눌러서 정렬">
+        {label}<span aria-hidden className="arrow">{sort?.key === key ? (sort.desc ? " ▼" : " ▲") : " ↕"}</span>
+      </button>
+    </th>
+  );
 
   return (
     <>
       <section className="card">
         <h2>제품 LOT</h2>
-        <p className="sub">주문을 최대 50개씩 나눈 묶음입니다. LOT 하나가 선반 → 밀링 → 연마 → 검사를 함께 거칩니다. 줄을 누르면 LOT 추적이 열립니다.</p>
+        <p className="sub">
+          주문을 최대 50개씩 나눈 묶음입니다. LOT 하나가 선반 → 밀링 → 연마 → 검사를 함께 거칩니다. 줄을 누르면 LOT 추적이 열립니다.
+          열 제목을 누르면 정렬합니다. 불량률이 기준({pct(defectAlert)})을 넘으면 빨간색입니다. 최근 LOT {LOT_LIMIT}개 안에서 보여 줍니다.
+        </p>
+        <div className="filters">
+          <label>
+            상태{" "}
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="">전체</option>
+              {Object.entries(LOT_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+          <label>
+            제품{" "}
+            <select value={product} onChange={(e) => setProduct(e.target.value)}>
+              <option value="">전체</option>
+              {products.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" checked={overOnly} onChange={(e) => setOverOnly(e.target.checked)} /> 불량률 기준 초과만
+          </label>
+          <span className="muted small">{rows.length}개</span>
+        </div>
         {lots.error && <p className="error">연결 문제: {lots.error}</p>}
         <div className="table-wrap">
           <table className="clickable">
             <thead>
               <tr>
-                <th>LOT</th><th>주문 · 고객</th><th>제품</th><th className="num">수량</th><th>진행</th>
-                <th className="num">양품</th><th className="num">불량</th><th className="num">불량률</th>
-                <th>납기</th><th>상태</th>
+                {th("lot", "LOT")}{th("order", "주문 · 고객")}{th("product", "제품")}{th("qty", "수량", true)}{th("steps", "진행")}
+                {th("good", "양품", true)}{th("failed", "불량", true)}{th("rate", "불량률", true)}
+                {th("due", "납기")}{th("status", "상태")}
               </tr>
             </thead>
             <tbody>
-              {(lots.data ?? []).map((l) => (
+              {fold.shown.map((l) => (
                 <tr key={l.lot_id} onClick={() => setSelected(l.lot_id)}
                     className={l.lot_id === selected ? "selected" : ""} tabIndex={0}
                     onKeyDown={(e) => e.key === "Enter" && setSelected(l.lot_id)}>
@@ -38,15 +102,19 @@ export function WorkPage({ machineIds }: { machineIds: string[] }) {
                   <td className="num">{l.qty}</td>
                   <td><LotSteps lot={l} /></td>
                   <td className="num">{l.good}</td>
-                  <td className="num">{l.failed}</td>
-                  <td className="num">{l.inspected ? pct(l.failed / l.inspected) : "—"}</td>
+                  <td className={over(l) ? "num alert" : "num"}>{l.failed}</td>
+                  <td className={over(l) ? "num alert" : "num"} title={over(l) ? `기준 ${pct(defectAlert)} 초과` : undefined}>
+                    {l.inspected ? pct(l.failed / l.inspected) : "—"}
+                  </td>
                   <td>{formatShort(l.due_ts)}</td>
                   <td>{LOT_STATUS[l.status]}</td>
                 </tr>
               ))}
+              {lots.data && rows.length === 0 && <tr><td colSpan={10} className="muted">조건에 맞는 LOT이 없습니다.</td></tr>}
             </tbody>
           </table>
         </div>
+        {fold.toggle}
       </section>
 
       {selected && <LotTraceCard lotId={selected} onClose={() => setSelected(undefined)} />}
@@ -82,6 +150,7 @@ function LotSteps({ lot }: { lot: Lot }) {
 
 function LotTraceCard({ lotId, onClose }: { lotId: string; onClose: () => void }) {
   const { data, error } = usePoll(() => api.lotTrace(lotId), POLL_MS, [lotId]);
+  const failFold = useFold(data?.failed_pieces ?? []);
   return (
     <section className="card trace">
       <div className="filters">
@@ -128,12 +197,13 @@ function LotTraceCard({ lotId, onClose }: { lotId: string; onClose: () => void }
             <table>
               <thead><tr><th className="num">제품 번호</th><th className="num">측정 외경(mm)</th><th>검사 시각</th></tr></thead>
               <tbody>
-                {data.failed_pieces.map((p) => (
+                {failFold.shown.map((p) => (
                   <tr key={p.piece}><td className="num">{p.piece}</td><td className="num">{p.diameter.toFixed(4)}</td><td>{formatShort(p.ts)}</td></tr>
                 ))}
               </tbody>
             </table>
           )}
+          {failFold.toggle}
         </>
       )}
     </section>
@@ -142,6 +212,7 @@ function LotTraceCard({ lotId, onClose }: { lotId: string; onClose: () => void }
 
 function WorkOrderTable({ machineId }: { machineId?: string }) {
   const { data, error } = usePoll(() => api.workOrders(machineId, 100), POLL_MS, [machineId]);
+  const fold = useFold(data ?? []);
   return (
     <>
       {error && <p className="error">연결 문제: {error}</p>}
@@ -154,7 +225,7 @@ function WorkOrderTable({ machineId }: { machineId?: string }) {
             </tr>
           </thead>
           <tbody>
-            {(data ?? []).map((w: WorkOrder) => (
+            {fold.shown.map((w: WorkOrder) => (
               <tr key={w.wo_id}>
                 <td className="mono">{w.wo_id}</td>
                 <td>{w.machine_id}</td>
@@ -171,6 +242,7 @@ function WorkOrderTable({ machineId }: { machineId?: string }) {
           </tbody>
         </table>
       </div>
+      {fold.toggle}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, type Gantt, type ScheduleRun } from "./api";
+import { useFold } from "./Fold";
 import { GanttChart, type GBar } from "./GanttChart";
 import { BAR_STATUS, PRODUCT_COLOR, TRIGGER_TEXT } from "./labels";
 import { formatFactoryTime, formatShort } from "./time";
@@ -105,11 +106,13 @@ function Legend() {
 
 function BarTable({ d }: { d: Gantt }) {
   const rows = [...d.bars].sort((a, b) => a.machine_id.localeCompare(b.machine_id) || ms(a.planned_start) - ms(b.planned_start));
+  const fold = useFold(rows);
   return (
+    <>
     <table>
       <thead><tr><th>설비</th><th>작업지시</th><th>제품</th><th>계획</th><th>실제</th><th>납기</th><th>상태</th></tr></thead>
       <tbody>
-        {rows.map((b) => (
+        {fold.shown.map((b) => (
           <tr key={b.wo_id}>
             <td>{b.machine_id}</td><td>{b.wo_id}</td><td>{b.product}</td>
             <td>{formatShort(b.planned_start)} ~ {formatShort(b.planned_end)}</td>
@@ -119,6 +122,8 @@ function BarTable({ d }: { d: Gantt }) {
         ))}
       </tbody>
     </table>
+    {fold.toggle}
+    </>
   );
 }
 

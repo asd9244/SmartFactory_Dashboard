@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type MachineLive, type MachineStatus, type Order } from "./api";
+import { useFold } from "./Fold";
 import { CAUSE, pct, stateInfo } from "./labels";
 import { href } from "./route";
 import { formatShort } from "./time";
@@ -129,6 +130,7 @@ function FlowMap({ machines, live, bottleneck }: { machines: MachineLive[]; live
 }
 
 export function OrderTable({ orders }: { orders: Order[] }) {
+  const fold = useFold(orders);
   return (
     <div className="table-wrap">
       <table>
@@ -137,7 +139,7 @@ export function OrderTable({ orders }: { orders: Order[] }) {
             <th className="num">여유</th><th>늦는 이유</th></tr>
         </thead>
         <tbody>
-          {orders.map((o) => (
+          {fold.shown.map((o) => (
             <tr key={o.order_id}>
               <td className="mono"><a href={href("flow", "order", o.order_id)}>{o.order_id}</a></td>
               <td>{o.customer}</td>
@@ -151,6 +153,7 @@ export function OrderTable({ orders }: { orders: Order[] }) {
           ))}
         </tbody>
       </table>
+      {fold.toggle}
     </div>
   );
 }

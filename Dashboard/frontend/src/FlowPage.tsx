@@ -1,5 +1,6 @@
 import { api, type FlowAttention, type FlowLot, type FlowOrderDetail, type FlowOverview, type FlowReason,
   type FlowStage, type FlowStageDetail } from "./api";
+import { useFold } from "./Fold";
 import { CAUSE, stateInfo } from "./labels";
 import { href } from "./route";
 import { formatHM, formatHours, formatMD } from "./time";
@@ -148,6 +149,7 @@ function AttentionRow({ a }: { a: FlowAttention }) {
 }
 
 function Materials({ d }: { d: FlowOverview }) {
+  const po = useFold(d.purchases);
   return (
     <section>
       <h2>자재<span>주황 선 = 재주문점(이 아래로 내려가면 발주)</span></h2>
@@ -173,7 +175,7 @@ function Materials({ d }: { d: FlowOverview }) {
           <table>
             <thead><tr><th>발주</th><th>자재</th><th className="num">수량</th><th>입고</th></tr></thead>
             <tbody>
-              {d.purchases.map((p) => (
+              {po.shown.map((p) => (
                 <tr key={p.po_id}>
                   <td>{p.po_id}</td><td>{short(p.material)}</td><td className="num">{p.qty}</td>
                   <td className={p.received ? "muted" : ""}>{p.received ? `${formatMD(p.received)} 입고` : `${formatMD(p.due)} 예정`}</td>
@@ -181,6 +183,7 @@ function Materials({ d }: { d: FlowOverview }) {
               ))}
             </tbody>
           </table>
+          {po.toggle}
         </div>
       </div>
     </section>
@@ -202,6 +205,8 @@ function StageView({ process }: { process: string }) {
 function StageBody({ d }: { d: FlowStageDetail }) {
   const down = d.machines.filter((m) => m.down);
   const waitQty = d.waiting.reduce((a, w) => a + w.qty, 0);
+  const waitFold = useFold(d.waiting);
+  const doneFold = useFold(d.done_today);
   return (
     <>
       <div className="lede">
@@ -254,12 +259,12 @@ function StageBody({ d }: { d: FlowStageDetail }) {
       <section>
         <h2>기다리는 LOT<span>스케줄러가 정한 순서</span></h2>
         <div className="panel table-wrap">
-          {d.waiting.length === 0 ? <div className="list"><div className="empty">기다리는 LOT이 없습니다.</div></div> : (
+          {d.waiting.length === 0 ? <div className="list"><div className="empty">기다리는 LOT이 없습니다.</div></div> : (<>
             <table>
               <thead><tr><th>순서</th><th>LOT</th><th>제품</th><th className="num">수량</th><th>설비</th>
                 <th className="num">기다린 시간</th><th>납기</th><th>상태</th></tr></thead>
               <tbody>
-                {d.waiting.map((w, i) => (
+                {waitFold.shown.map((w, i) => (
                   <tr key={w.lot_id}>
                     <td>{i + 1}</td>
                     <td><a href={href("flow", "order", w.order_id)}><b>{w.lot_id}</b></a></td><td>{w.product}</td>
@@ -270,19 +275,20 @@ function StageBody({ d }: { d: FlowStageDetail }) {
                 ))}
               </tbody>
             </table>
-          )}
+            {waitFold.toggle}
+          </>)}
         </div>
       </section>
 
       <section>
         <h2>오늘 끝낸 LOT<span>{d.done_today.length}개</span></h2>
         <div className="panel table-wrap">
-          {d.done_today.length === 0 ? <div className="list"><div className="empty">오늘 끝낸 LOT이 아직 없습니다.</div></div> : (
+          {d.done_today.length === 0 ? <div className="list"><div className="empty">오늘 끝낸 LOT이 아직 없습니다.</div></div> : (<>
             <table>
               <thead><tr><th>LOT</th><th>제품</th><th className="num">수량</th><th>설비</th><th>시작</th><th>끝</th>
                 <th className="num">걸린 시간</th><th className="num">셋업</th>{d.seq === 4 && <th className="num">합격 / 불량</th>}</tr></thead>
               <tbody>
-                {d.done_today.map((r) => (
+                {doneFold.shown.map((r) => (
                   <tr key={r.lot_id}>
                     <td><a href={href("flow", "order", r.order_id)}>{r.lot_id}</a></td><td>{r.product}</td>
                     <td className="num">{r.qty}</td><td>{r.machine}</td>
@@ -294,7 +300,8 @@ function StageBody({ d }: { d: FlowStageDetail }) {
                 ))}
               </tbody>
             </table>
-          )}
+            {doneFold.toggle}
+          </>)}
         </div>
       </section>
     </>

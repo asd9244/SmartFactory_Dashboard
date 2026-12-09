@@ -7,6 +7,8 @@ export type SimSettings = {
   speed_options: number[];
   handover_min: number;
   shifts: { name: string; start: string; hours: number }[];
+  lot_defect_alert: number;   // LOT 불량률이 이 값을 넘으면 빨간색
+  list_rows: number;          // 긴 표에서 처음 보이는 줄 수
 };
 
 export type WorkOrder = {
@@ -72,6 +74,14 @@ export type PdmNow = {
   reason: string | null; baseline_alarm: boolean | null; ratios: Record<string, number>;
 };
 export type PdmStatus = { enabled: boolean; model: Record<string, unknown>; warn_hours: number | null; machines: PdmNow[] };
+// 센서 경보 기준(센서 화면): 제품별 평소 값과 주의 기준, 고장 원인별 조짐
+export type SensorLimit = {
+  metric: string; label: string; unit: string;
+  products: { product: string; usual: number | null; caution: number | null; usual_worn: number | null;
+    low: number | null; high: number | null }[];
+  margin: number | null; hours: number | null; raw_limit: number | null; signs: string[];
+};
+
 export type ScorePoint = {
   ts: string; score: number; level: number; rul_run_h: number | null; rul_cal_h: number | null;
   baseline_alarm: boolean; ratios: Record<string, number>;
@@ -206,6 +216,7 @@ export const api = {
   injectFault: (machine: string, kind: string) => post<{ cmd_id: string }>("/api/control/fault", { machine, kind }),
   clock: () => get<Clock>("/api/clock"),
   pdm: () => get<PdmStatus>("/api/pdm"),
+  sensorLimits: (machine: string) => get<SensorLimit[]>(`/api/machines/${encodeURIComponent(machine)}/sensor-limits`),
   pdmHistory: (machine: string, hours: number) =>
     get<ScorePoint[]>(`/api/machines/${encodeURIComponent(machine)}/pdm?hours=${hours}`),
   alarms: (machine: string, days = 30) =>
