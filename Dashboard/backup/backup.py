@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -203,7 +204,12 @@ def main(argv: list[str]) -> None:
     cfg = settings()
     cmd = argv[1] if len(argv) > 1 else "loop"
     if cmd == "loop":
-        loop(cfg)
+        # DB 이미지는 SIGINT로 멈춘다(docker compose stop). 반쯤 뜬 백업(.tmp-)은 다음에 켤 때 지운다
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            loop(cfg)
+        except KeyboardInterrupt:
+            log("멈춤")
     elif cmd == "now":
         ROOT.mkdir(parents=True, exist_ok=True)
         take(cfg)
