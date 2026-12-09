@@ -102,12 +102,14 @@ def test_ledger_from_pg_matches_erp_stock():
             mat = repo.material_status()
             goods = repo.order_goods()
             shipped_qty = sum(o.qty for o in goods if o.shipped)
+            counts = repo.warehouse_counts(upto)
         finally:
             repo.close()
     assert split == evs and Counter(e["k"] for e in evs).keys() == {0, 1, 2, 3}
     L = wh.Ledger(wh.racks_from(cfg.raw), keep_moves=10**6)
     for e in evs:
         L.apply(e)
+    assert L.applied == counts   # 기록 수 비교가 맞아야 늦게 적힌 기록을 잡는다(아니면 매번 다시 만든다)
     s = L.summary()
     for m in cfg.raw["materials"]:
         assert s["material"][m]["qty"] == mat[m]["stock"], m
@@ -115,3 +117,40 @@ def test_ledger_from_pg_matches_erp_stock():
     assert sum(m.qty for m in L.moves if m.kind == wh.PROD_OUT) == shipped_qty   # 출하 주문마다 수량을 다 채웠다
     assert all(p.qty > 0 for p in L.pallets.values())
     assert len({p.loc for p in L.pallets.values()}) == len(L.pallets)
+
+
+class _LateRepo:
+    """기록이 DB에 늦게 끼어드는 상황: 입고는 입고 예정 시각(지난 시각)으로 적힌다."""
+
+    def __init__(self):
+        self.now, self.rows = ts(0), []
+
+    def clock(self):
+        return (self.now, 20.0, None)
+
+    def warehouse_events(self, after, upto):
+        return sorted((r for r in self.rows if (after is None or r["ts"] > after) and r["ts"] <= upto),
+                      key=lambda r: (r["ts"], r["k"], r["ref"]))
+
+    def warehouse_counts(self, upto):
+        return [sum(1 for r in self.rows if r["k"] == k and r["ts"] <= upto) for k in range(4)]
+
+
+def test_view_catches_records_written_late_with_past_time():
+    from backend.warehouse_api import WarehouseView
+    cfg = config.parse({**CFG.raw})
+    repo, view = _LateRepo(), WarehouseView(cfg)
+    repo.rows.append({"ts": ts(0), "k": 0, "ref": "PO-1", "item": "탄소강 환봉", "qty": 500, "order_id": None, "extra": None})
+    repo.now = ts(5)
+    view.update(repo)
+    # MES가 나중에(공장 시각 5시간 뒤 읽은 다음) 2시간 시점 입고를 적는다
+    repo.rows.append({"ts": ts(2), "k": 0, "ref": "PO-2", "item": "탄소강 환봉", "qty": 300, "order_id": None, "extra": None})
+    repo.rows.append({"ts": ts(5.5), "k": 1, "ref": "LOT-1", "item": "탄소강 환봉", "qty": 600, "order_id": "O1", "extra": None})
+    repo.now = ts(7)
+    view.update(repo)
+    L = view.ledger
+    assert view.rebuilds == 1 and L.applied == [2, 1, 0, 0]
+    assert {p.id: p.qty for p in L.pallets.values()} == {"PO-2": 200}   # 500 + 300 - 600, 먼저 들어온 PO-1부터
+    assert not [m for m in L.moves if m.note == "창고 장부에 없는 수량"]
+    view.update(repo)   # 바뀐 것이 없으면 다시 만들지 않는다
+    assert view.rebuilds == 1

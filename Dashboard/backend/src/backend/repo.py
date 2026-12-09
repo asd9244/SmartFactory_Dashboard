@@ -557,6 +557,17 @@ FROM machine_event WHERE ts < %s GROUP BY machine_id""", (cut,)),
             "SELECT product, sum(allocated) AS n FROM customer_order WHERE shipped_ts IS NULL AND allocated > 0 "
             "GROUP BY product")}
 
+    def warehouse_counts(self, upto: datetime) -> list[int]:
+        """upto까지의 창고 기록 수(k 순서). 늦게 적힌 기록(입고 시각 = 입고 예정 시각처럼 지난 시각으로 적는 것)을
+        놓쳤는지 보는 데 쓴다."""
+        r = self._all("""
+SELECT (SELECT count(*) FROM purchase_order WHERE received_ts <= %(hi)s) AS a,
+       (SELECT count(*) FROM product_lot WHERE issued_ts <= %(hi)s) AS b,
+       (SELECT count(DISTINCT lot_id) FROM machine_event WHERE event_type = 'wo_done' AND (data->>'seq')::int = %(last)s
+          AND ts <= %(hi)s) AS c,
+       (SELECT count(*) FROM customer_order WHERE shipped_ts <= %(hi)s) AS d""", {"hi": upto, "last": self.last_seq})[0]
+        return [int(r["a"]), int(r["b"]), int(r["c"]), int(r["d"])]
+
     def warehouse_events(self, after: datetime | None, upto: datetime) -> list[dict]:
         """창고 장부(warehouse.py)에 넣을 기록, (after, upto] 구간, 시각 순. k: 0 자재 입고, 1 자재 출고, 2 제품 입고, 3 제품 출고.
         제품 입고: 검사(마지막 공정)를 마친 LOT과 양품 수, 그때 주문이 이미 출하됐는지.

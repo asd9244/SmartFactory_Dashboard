@@ -75,6 +75,7 @@ class Ledger:
     keep_moves: int = 300
     _floor_n: int = 0
     _seq: int = 0
+    applied: list[int] = field(default_factory=lambda: [0, 0, 0, 0])   # 종류(k)별로 적용한 기록 수
 
     # ---- 번지 ----
     def _free_loc(self, wh: str, item: str) -> str:
@@ -161,6 +162,7 @@ class Ledger:
     def apply(self, e: dict) -> None:
         """repo.warehouse_events의 한 줄을 적용한다."""
         k, x = e["k"], e.get("extra") or {}
+        self.applied[k] += 1
         if k == 0:
             self.material_in(e["ts"], e["ref"], e["item"], int(e["qty"]))
         elif k == 1:
