@@ -8,6 +8,8 @@ import threading
 import time
 from collections import defaultdict
 
+import pytest
+
 
 from gateway.main import run
 from simulator import config
@@ -156,9 +158,11 @@ def _events(*captures):
             if t.endswith("/event") for b, _ in v}
 
 
-def test_gateway_restart_loses_no_events():
+@pytest.mark.parametrize("quick", [False, True])
+def test_gateway_restart_loses_no_events(quick):
     """게이트웨이를 껐다 켜도 사건은 하나도 잃지 않는다(결정 0032). 끈 직후에 낸 사건은 아무도 못 받지만,
-    확인을 못 받았으므로 새 게이트웨이가 붙으면 다시 쓴다. 겹친 것은 사건 번호가 같아 하나로 센다."""
+    확인을 못 받았으므로 새 게이트웨이가 붙으면 다시 쓴다. 겹친 것은 사건 번호가 같아 하나로 센다.
+    quick: 살아 있음이 끊겼다고 보기(2초) 전에 새 게이트웨이가 붙는 경우(실제로 1.3초 만에 다시 켜져 잃었다)."""
     direct = Capture()
     dsink = MqttSink(direct, CFG)
     dsink.run_id = "run1"
@@ -184,7 +188,8 @@ def test_gateway_restart_loses_no_events():
         close_first()              # 게이트웨이 꺼짐: 바로 뒤 사건은 받을 곳이 없다
         for _ in steps:            # 나머지 절반(살아 있음이 끊기면 서버가 들고 기다린다)
             pass
-        assert _wait(lambda: not server.alive, 5)
+        if not quick:
+            assert _wait(lambda: not server.alive, 5)
         close_second = _gateway(port, second)
         assert _wait(lambda: server.alive, 20)
         server.flush()

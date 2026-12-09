@@ -80,6 +80,8 @@ def main(state_dir: str, db_url: str, apply: bool) -> None:
             gaps[k] = gaps.get(k, 0) + 1
         for k, n in gaps.items():
             print(f"  빠진 사건 {k}: {n}건")
+        for e in missing[:10]:
+            print("   ", e.ts.isoformat(timespec="seconds"), e.machine_id, e.event_type, e.event_id, e.lot_id or "")
         if not apply:
             print("확인만 했습니다. 넣으려면 --apply")
             return

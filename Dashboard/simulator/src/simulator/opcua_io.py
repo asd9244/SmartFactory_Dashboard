@@ -13,6 +13,8 @@
   Objects/GatewayAck(MQTT 브로커가 받았다고 확인한 마지막 사건 순번)를 ack_every_s마다 쓴다.
 - GatewayBeat가 ack_timeout_s 동안 안 바뀌면 alive = False: 쓰기를 멈추고(큐에 그대로 둔다), 공장 시간도 멈춘다(main).
 - 다시 붙으면 써 놓고 확인받지 못한 사건을 먼저 다시 쓴다. 같은 사건 번호라 수집기가 한 번만 저장한다.
+  게이트웨이가 ack_timeout_s보다 빨리 다시 켜져도 마찬가지다: 새 게이트웨이는 GatewayBeat를 1부터 세므로
+  값이 줄면 바뀐 것으로 보고 다시 쓴다(그사이 쓴 사건은 아무도 받지 못했다).
 - 이어 돌리기 시각은 확인받지 못한 가장 이른 사건 앞까지만 적는다(safe_clock). 꺼졌다 켜져도 그 뒤를 다시 낸다.
 
 asyncua는 비동기 라이브러리라 서버를 자기 스레드의 이벤트 루프에서 돌린다. 공장 스레드는 sensor()/event()로
@@ -70,6 +72,7 @@ class OpcUaServer:
         self._ever_alive = False
         self._last_beat: tuple[int, float] | None = None   # (값, 바뀐 현실 시각)
         self._resend = False
+        self._resend_list: list = []
         self.resent = 0             # 다시 쓴 사건 수
         self._lock = threading.Lock()
         self._unacked: deque = deque()   # [순번, 공장 분, 설비, 내용, 썼는지] 순번 순
@@ -197,29 +200,35 @@ class OpcUaServer:
                 await asyncio.sleep(0.1)
                 continue
             now = time.monotonic()
-            if self._last_beat is None or beat != self._last_beat[0]:
+            changed = self._last_beat is None or beat != self._last_beat[0]
+            swapped = self._last_beat is not None and 0 < beat < self._last_beat[0]   # 새 게이트웨이(1부터 다시 셈)
+            alive = beat > 0 and (changed or now - self._last_beat[1] < self.ack_timeout)
+            if self._ever_alive and alive and (swapped or not self.alive):
+                self._schedule_resend("다시 붙음: 공장 시간을 다시 흐르게 합니다" if not self.alive
+                                      else "바뀜(빨리 다시 켜짐)")
+            if changed:   # 확인 순번은 다시 쓸 목록을 잡은 뒤에 반영한다(새 게이트웨이의 확인이 잃은 것을 덮지 않게)
                 self._last_beat = (beat, now)
                 with self._lock:
                     while self._unacked and self._unacked[0][4] and self._unacked[0][0] <= ack:
                         self._unacked.popleft()
-            alive = beat > 0 and now - self._last_beat[1] < self.ack_timeout
-            if alive and not self.alive:
-                if self._ever_alive:
-                    self._resend = True
-                    self._q.put_nowait(("r",))   # 큐가 비어 있어도 쓰는 쪽이 깨어나 다시 쓰게(새 것보다 먼저)
-                    log.info("엣지 게이트웨이가 다시 붙음: 공장 시간을 다시 흐르게 합니다(확인 못 받은 사건 %d건 다시 보냄)",
-                             sum(1 for e in list(self._unacked) if e[4]))
+            if alive:
                 self._ever_alive = True
-            elif not alive and self.alive:
+            elif self.alive:
                 log.warning("엣지 게이트웨이 응답이 %g초 없음: 다시 붙을 때까지 공장 시간을 멈춥니다(사건을 잃지 않게)",
                             self.ack_timeout)
             self.alive = alive
             await asyncio.sleep(0.1)
 
+    def _schedule_resend(self, why: str) -> None:
+        with self._lock:
+            self._resend_list = [e for e in self._unacked if e[4]]
+        self._resend = True
+        self._q.put_nowait(("r",))   # 큐가 비어 있어도 쓰는 쪽이 깨어나 다시 쓰게(새 것보다 먼저)
+        log.info("엣지 게이트웨이 %s(확인 못 받은 사건 %d건 다시 보냄)", why, len(self._resend_list))
+
     async def _resend_unacked(self) -> None:
         self._resend = False
-        with self._lock:
-            again = [e for e in self._unacked if e[4]]
+        again, self._resend_list = self._resend_list, []
         for e in again:
             await self._trigger(e[2], e[3])
             self.resent += 1
