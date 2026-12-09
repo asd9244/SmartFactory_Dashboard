@@ -150,6 +150,31 @@ services:
       interval: 2s
       retries: 30
 
+  # DB 백업(7일차, 결정 0030): DB 이미지에 있는 pg_dump와 파이썬으로 돈다. 하루 한 번(현실 시각) DB·이어 돌리기 기록·모델을
+  # 저장소 맨 위 backups/에 떠 두고 최근 7개만 남긴다. 되돌리기: bash Dashboard/backup/restore.sh [백업 이름]
+  backup:
+    image: timescale/timescaledb:2.17.2-pg17
+    logging: *logging
+    restart: unless-stopped
+    entrypoint: ["python3", "/app/backup.py"]
+    command: ["loop"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-factory}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-factory}
+      PGDATABASE: ${POSTGRES_DB:-factory}
+      TZ: Asia/Seoul
+      FACTORY_CONFIG: /config/factory.yaml
+    volumes:
+      - ./Dashboard/backup:/app:ro
+      - ./Dashboard/config:/config:ro
+      - simstate:/state
+      - models:/models
+      - ./backups:/backups
+    depends_on:
+      db: {condition: service_healthy}
+      history: {condition: service_completed_successfully}
+
   frontend:
     build: ./Dashboard/frontend
     logging: *logging
