@@ -235,6 +235,94 @@ def metrics(cfg: FactoryConfig, repo: MemRepo, events: list[MachineEvent], t0: f
     }
 
 
+# ---- 재생(2D 배치도, 결정 0027) ----
+# LOT 위치: M = 자재 대기, Q:<공정> = 그 공정 앞에서 대기, R:<설비> = 그 설비에서 가공, S = 출하 대기, X = 출하
+def lot_positions(repo: MemRepo) -> dict[str, str]:
+    """실험 시작 때 LOT마다 어디에 있는지. 이미 출하한 주문의 LOT은 뺀다."""
+    steps: dict[str, list[dict]] = defaultdict(list)
+    for w in repo.wos.values():
+        steps[w["lot_id"]].append(w)
+    out = {}
+    for lot_id, lt in repo.lots.items():
+        o = repo.orders.get(lt["order_id"])
+        if o is not None and o["shipped_ts"] is not None:
+            continue
+        if lt["issued_ts"] is None or not steps[lot_id]:
+            out[lot_id] = "M"
+            continue
+        out[lot_id] = "S"
+        for w in sorted(steps[lot_id], key=lambda x: x["seq"]):
+            prog = repo.wo_prog.get(w["wo_id"]) or {}
+            if prog.get("done_ts") is None:
+                out[lot_id] = f"R:{w['machine_id']}" if prog.get("started") else f"Q:{w['plan'].process}"
+                break
+    return out
+
+
+def replay(cfg: FactoryConfig, repo: MemRepo, start_pos: dict[str, str], start_state: dict[str, str],
+           events: list[MachineEvent], t0: float, t1: float, bin_min: float) -> dict:
+    """실험 기간을 화면에서 다시 보도록: 설비 상태 변화, LOT 이동 경로, 누적 양품(bin_min분 단위). 시각은 t0부터 분."""
+    c0 = cfg.factory_time(t0)
+    rel = lambda dt: round((dt - c0).total_seconds() / 60, 2)   # noqa: E731
+    machines = [{"id": m.id, "process": m.process} for m in cfg.machines]
+    last_seq = {}
+    first_proc = {}
+    for w in repo.wos.values():
+        last_seq[w["lot_id"]] = max(last_seq.get(w["lot_id"], 0), w["seq"])
+        if w["seq"] == 1:
+            first_proc[w["lot_id"]] = w["plan"].process
+    seq_proc = {(w["lot_id"], w["seq"]): w["plan"].process for w in repo.wos.values()}
+    # (시각, 같은 시각 안 순서, 위치). 순서: 생김 0 < 출고 1 < 공정 k 시작 2k < 끝 2k+1 < 출하 999
+    path: dict[str, list[tuple]] = {k: [(0.0, -1, v)] for k, v in start_pos.items()}
+    for lot_id, lt in repo.lots.items():
+        if lot_id not in path and lt["created_ts"] > c0:
+            path[lot_id] = [(rel(lt["created_ts"]), 0, "M")]
+        if lot_id in path and lt["issued_ts"] is not None and lt["issued_ts"] > c0 and lot_id in first_proc:
+            path[lot_id].append((rel(lt["issued_ts"]), 1, f"Q:{first_proc[lot_id]}"))
+    states: dict[str, list] = {m["id"]: [[0.0, start_state.get(m["id"], "IDLE")]] for m in machines}
+    good, bins = [], int(round((t1 - t0) / bin_min))
+    for e in events:
+        t = round(e.t - t0, 2)
+        d = e.data
+        if e.type == "state":
+            states.setdefault(e.machine, []).append([t, d["state"]])
+        elif e.type in ("wo_start", "wo_done") and d["lot_id"] in path:
+            k = int(d["seq"])
+            if e.type == "wo_start":
+                path[d["lot_id"]].append((t, 2 * k, f"R:{e.machine}"))
+            else:
+                nxt = seq_proc.get((d["lot_id"], k + 1))
+                pos = f"Q:{nxt}" if nxt and k < last_seq.get(d["lot_id"], k) else "S"
+                path[d["lot_id"]].append((t, 2 * k + 1, pos))
+        elif e.type == "part_done" and d.get("pass"):
+            good.append(t)
+    for lot_id in path:
+        o = repo.orders.get(repo.lots[lot_id]["order_id"])
+        if o is not None and o["shipped_ts"] is not None and o["shipped_ts"] > c0:
+            path[lot_id].append((rel(o["shipped_ts"]), 999, "X"))
+    cum, i = [], 0
+    for b in range(bins):
+        while i < len(good) and good[i] <= (b + 1) * bin_min:
+            i += 1
+        cum.append(i)
+    lots = []
+    for lot_id, p in path.items():
+        p.sort(key=lambda x: (x[0], x[1]))
+        pts = []
+        for t, _, pos in p:
+            if pts and pts[-1][1] == pos:
+                continue
+            if pts and pts[-1][1] == "X":
+                break   # 주문은 양품 수가 차면 출하한다: 남은 검사가 끝나기 전에 출하될 수 있다. 출하가 끝
+            pts.append([t, pos])
+        lt = repo.lots[lot_id]
+        lots.append({"id": lot_id, "product": lt["product"], "order_id": lt["order_id"], "path": pts})
+    lots.sort(key=lambda x: (x["path"][0][0], x["id"]))
+    return {"start_ts": c0.isoformat(), "minutes": round(t1 - t0, 2), "bin_min": bin_min,
+            "processes": list(cfg.processes), "machines": machines,
+            "states": states, "lots": lots, "good_cum": cum}
+
+
 def run_condition(cfg: FactoryConfig, st: TwinState, cond: str | None, days: float,
                   progress: Callable[[float], None] | None = None) -> dict:
     """조건 하나로 미래 days일을 돌려 결과를 낸다. progress(0~1)."""
@@ -251,9 +339,12 @@ def run_condition(cfg: FactoryConfig, st: TwinState, cond: str | None, days: flo
         mes.request_reschedule("twin")    # 실험 시작: 남은 작업을 이 조건으로 다시 계획한다
     t0 = factory.now
     end = t0 + days * 1440
+    start_pos = lot_positions(repo)
+    start_state = {m: s for m, (_, s, _) in repo.machine_state.items()}
     advance(c, factory, mes, commander, end, tick, policy,
             (lambda t: progress((t - t0) / (end - t0))) if progress else None)
-    return {**metrics(c, repo, col.events, t0, end), "condition": describe(cfg, cond, st.model is not None)}
+    return {**metrics(c, repo, col.events, t0, end), "condition": describe(cfg, cond, st.model is not None),
+            "replay": replay(c, repo, start_pos, start_state, col.events, t0, end, tick)}
 
 
 def run_minutes_since(cfg: FactoryConfig, replaced: list[dict], changes_of: Callable, cut: datetime) -> dict:

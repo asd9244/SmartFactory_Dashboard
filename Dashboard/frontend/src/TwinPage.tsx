@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type TwinJob, type TwinOptions, type TwinResult } from "./api";
 import { formatMD } from "./time";
+import { TwinReplay } from "./TwinReplay";
 
 // 디지털 트윈 실험(6일차, 결정 0025): 지금 공장을 복사해 조건 하나를 바꾸고 미래 N일을 돌려 현재 조건과 나란히 비교
 export function TwinPage() {
@@ -91,6 +92,7 @@ function JobView({ job }: { job: TwinJob }) {
         </p>
       )}
       {b && v && <Compare b={b} v={v} />}
+      {job.status === "done" && b && v && <TwinReplay jobId={job.id} labels={["현재 조건", v.condition.label]} />}
     </section>
   );
 }

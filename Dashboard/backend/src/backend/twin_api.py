@@ -77,7 +77,9 @@ def _work(app_state, jobs: Jobs, cond: str, days: float) -> None:
         jobs.update(status="running", snapshot_ts=cfg.factory_time(float(st.snap["t"])).isoformat())
         base = twin.run_condition(cfg, st, None, days, lambda p: jobs.update(progress=0.5 * p))
         var = twin.run_condition(cfg, st, cond, days, lambda p: jobs.update(progress=0.5 + 0.5 * p))
-        jobs.update(status="done", progress=1.0, baseline=base, variant=var,
+        # 재생 자료(배치도)는 크므로 결과와 따로 둔다: 진행 상황을 자주 묻는 /latest에는 싣지 않는다
+        rep = {"baseline": base.pop("replay"), "variant": var.pop("replay")}
+        jobs.update(status="done", progress=1.0, baseline=base, variant=var, replay=rep,
                     finished_at=datetime.now(timezone.utc).isoformat())
     except Exception as e:   # noqa: BLE001 - 화면에 원인을 보여 준다
         log.exception("디지털 트윈 실험 실패")
@@ -119,4 +121,15 @@ def start_run(req: RunRequest, request: Request):
 def latest(request: Request):
     jobs = _jobs(request)
     with jobs.lock:
-        return dict(jobs.current) if jobs.current else None
+        return {k: v for k, v in jobs.current.items() if k != "replay"} if jobs.current else None
+
+
+@router.get("/runs/latest/replay")
+def latest_replay(request: Request):
+    """가장 최근 실험의 재생 자료(2D 배치도): 설비 상태 변화, LOT 이동 경로, 누적 양품. 두 조건 모두."""
+    jobs = _jobs(request)
+    with jobs.lock:
+        cur = jobs.current
+        if not cur or cur.get("status") != "done" or not cur.get("replay"):
+            raise HTTPException(404, "끝난 실험이 없습니다")
+        return {"id": cur["id"], **cur["replay"]}

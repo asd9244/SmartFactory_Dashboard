@@ -137,6 +137,34 @@ class _Commander:
         return {"req": "x", "snapshot": self.snap}
 
 
+def test_replay_paths_follow_process_order(start):
+    """재생 자료: LOT 경로는 시각 순이고 공정 순서(선반 -> ... -> 검사)대로 지나며, 가공 설비는 그 공정의 설비다.
+    출하는 끝이고, 누적 양품의 마지막 값은 결과의 양품 수와 같다."""
+    cfg, _, st = start
+    r = twin.run_condition(cfg, st, "extra_grinder", 2)
+    rp = r["replay"]
+    proc = {m["id"]: m["process"] for m in rp["machines"]}
+    order = {p: i for i, p in enumerate(rp["processes"])}
+    assert "G-02" in proc and rp["good_cum"][-1] == r["good"]
+    assert len(rp["good_cum"]) == round(rp["minutes"] / rp["bin_min"])
+    moved = 0
+    for lot in rp["lots"]:
+        ts = [t for t, _ in lot["path"]]
+        assert ts == sorted(ts) and all(0 <= t <= rp["minutes"] for t in ts)
+        seen = -1
+        for i, (_, pos) in enumerate(lot["path"]):
+            if pos == "X":
+                assert i == len(lot["path"]) - 1
+            if pos.startswith(("Q:", "R:")):
+                p = pos[2:] if pos[0] == "Q" else proc[pos[2:]]
+                assert order[p] >= seen
+                seen = order[p]
+        moved += len(lot["path"]) > 1
+    assert moved > 0
+    for m, ch in rp["states"].items():
+        assert ch[0][0] == 0.0 and [t for t, _ in ch] == sorted(t for t, _ in ch), m
+
+
 def test_api_runs_experiment_and_rejects_second_run(start):
     import time
 
@@ -162,6 +190,9 @@ def test_api_runs_experiment_and_rejects_second_run(start):
             assert second == 409
             assert job["baseline"]["condition"]["label"] == "현재 조건"
             assert job["variant"]["condition"]["scheduling"] == "납기 빠른 순(EDD)"
+            assert "replay" not in job and "replay" not in job["baseline"]
+            rep = c.get("/api/twin/runs/latest/replay").json()
+            assert rep["id"] == job["id"] and rep["baseline"]["lots"] and rep["variant"]["states"]
     finally:
         del app.state.repo, app.state.commander, app.state.start_mes_loop
         if hasattr(app.state, "twin_jobs"):

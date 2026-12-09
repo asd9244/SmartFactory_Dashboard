@@ -204,3 +204,21 @@ button.pause { background: var(--panel); border: 1px solid var(--line); border-r
 button.pause:hover { background: var(--soft); }
 button.pause.on { background: var(--ink); color: #fff; border-color: var(--ink); }
 button.pause:disabled { cursor: wait; opacity: .7; }
+
+/* ---- 실험 다시 보기: 공장 2D 배치도(결정 0027) ---- */
+.replay { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 18px; }
+.replay-controls { margin-bottom: 12px; }
+.replay-layout { margin-top: 10px; }
+.replay-head { display: flex; gap: 12px; align-items: baseline; margin-bottom: 4px; }
+.replay-layout svg { width: 100%; height: auto; display: block; }
+.replay-zone { fill: var(--soft); }
+.replay-box { fill: var(--panel); stroke: var(--line); }
+.replay-col { font-size: 12.5px; fill: var(--ink2); font-weight: 600; }
+.replay-count { font-size: 12px; fill: var(--ink2); font-variant-numeric: tabular-nums; }
+.replay-arrow { font-size: 18px; fill: var(--ink3); }
+.replay-mid { font-size: 12.5px; fill: var(--ink); font-weight: 600; }
+.replay-state { font-size: 11.5px; fill: var(--ink2); }
+.replay-dot { transition: transform .45s ease; }
+.replay-dot circle { stroke: var(--panel); stroke-width: 2; }
+.replay-dot text { font-size: 9.5px; font-weight: 700; fill: #fff; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .replay-dot { transition: none; } }

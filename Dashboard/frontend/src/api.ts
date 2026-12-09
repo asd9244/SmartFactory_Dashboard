@@ -167,6 +167,15 @@ export type TwinResult = {
   oee_avg: number | null; oee_by_machine: Record<string, number | null>;
   breakdowns: number; maintenances: number; breakdown_h: number; maint_h: number;
 };
+// 실험 다시 보기(2D 배치도): 시각은 실험 시작부터 분
+export type TwinReplay = {
+  start_ts: string; minutes: number; bin_min: number; processes: string[];
+  machines: { id: string; process: string }[];
+  states: Record<string, [number, string][]>;
+  lots: { id: string; product: string; order_id: string; path: [number, string][] }[];
+  good_cum: number[];
+};
+export type TwinReplayJob = { id: string; baseline: TwinReplay; variant: TwinReplay };
 export type TwinJob = {
   id: string; condition: string; days: number;
   status: "queued" | "snapshot" | "running" | "done" | "error";
@@ -229,6 +238,7 @@ export const api = {
   twinOptions: () => get<TwinOptions>("/api/twin/options"),
   twinRun: (condition: string, days: number) => post<{ id: string }>("/api/twin/runs", { condition, days }),
   twinLatest: () => get<TwinJob | null>("/api/twin/runs/latest"),
+  twinReplay: () => get<TwinReplayJob>("/api/twin/runs/latest/replay"),
   flowStage: (process: string) => get<FlowStageDetail>(`/api/flow/stage/${encodeURIComponent(process)}`),
   flowOrder: (orderId: string) => get<FlowOrderDetail>(`/api/flow/orders/${encodeURIComponent(orderId)}`),
   maintain: (machine: string, kind: string) =>
