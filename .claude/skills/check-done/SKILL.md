@@ -45,6 +45,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
    - 실시간 연결: backend 코드에서 WebSocket 경로를 읽어, 화면 포트를 거쳐 붙는다. 3초 동안 메시지를 1개 이상 받는지 본다. 예: `node -e "const ws=new WebSocket('ws://localhost:<화면 포트><경로>');let n=0;ws.onmessage=()=>n++;setTimeout(()=>{console.log(n);process.exit(0)},3000)"`
    - 제어 명령: backend 코드에서 고장 넣기 POST를 찾아 설비 하나에 돌발 고장을 보낸다(점검용 프로젝트라 공장 데이터에 영향 없음). 2초 안에 설비 상태 API에서 그 설비가 고장 상태로 바뀌는지 본다. 수리가 공장 시간 1~3시간이라 오래 기다리면 이미 수리가 끝나 있다.
    - DB: `docker compose -p sf-check exec db psql -U factory -d factory -c "\dt"`로 표 목록을 읽는다. 행이 쌓여야 하는 표(센서, 이벤트처럼 시간이 붙은 표)는 30초 간격으로 행 수를 두 번 세서 늘어나는지 본다.
+   - 작업지시 받음 확인(결정 0033): `SELECT count(*) FROM work_order WHERE dispatched_ts IS NOT NULL AND received_ts IS NULL`이 0이거나 방금 보낸 몇 건뿐인지(10초 뒤 다시 세어 0으로 돌아오는지) 본다. 시뮬레이터를 `restart`한 뒤에도 같은지 본다(재시작 사이 보낸 작업지시를 다시 보내 메운다). 과거 기간 작업지시는 `received_ts = dispatched_ts`여야 한다.
    - 재스케줄: 다시 계획 요청 POST(backend 코드에서 찾는다)를 보내고 2초 안에 스케줄 API의 가장 최근 재스케줄 이유가 사용자 요청으로 바뀌는지 본다.
    - 생산 흐름: `/api/flow`의 단계(stages) LOT 수 합이 요약의 진행 중 LOT 수와 같은지. 공정 하나(설정의 processes)로 `/api/flow/stage/<공정>`, 확인할 것 목록이나 주문 API에서 고른 주문 하나로 `/api/flow/orders/<주문 ID>`가 200인지 본다.
    - 예지보전: `/api/pdm`의 `enabled`가 true이고, 30초 뒤 DB에서 실시간 기간(설정의 start_time 이후) 점수 줄이 늘어나는지 본다.

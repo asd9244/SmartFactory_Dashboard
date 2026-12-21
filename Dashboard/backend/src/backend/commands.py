@@ -22,16 +22,24 @@ class Commander(Protocol):
 
 class MqttCommander:
     def __init__(self, host: str, port: int, speed_topic: str, workorder_topic, fault_topic: str = "",
-                 snapshot_cmd_topic: str = "", snapshot_topic: str = "") -> None:
+                 snapshot_cmd_topic: str = "", snapshot_topic: str = "", ack_topic: str = "") -> None:
         self.speed_topic = speed_topic
         self.fault_topic = fault_topic
         self.workorder_topic = workorder_topic   # 설비 ID -> 토픽
         self.snapshot_cmd_topic, self.snapshot_topic = snapshot_cmd_topic, snapshot_topic
         self._waiting: dict[str, list] = {}      # 요청 ID -> [Event, 답]
+        self._received: set[str] = set()         # 시뮬레이터가 받았다고 알려 온 작업지시 ID(결정 0033)
+        self._rlock = threading.Lock()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="backend")
+        subs = []
         if snapshot_topic:
             self.client.message_callback_add(snapshot_topic, self._on_snapshot)
-            self.client.on_connect = lambda c, *_: c.subscribe(snapshot_topic, qos=1)   # 다시 붙어도 구독을 되살린다
+            subs.append(snapshot_topic)
+        if ack_topic:
+            self.client.message_callback_add(ack_topic, self._on_ack)
+            subs.append(ack_topic)
+        if subs:
+            self.client.on_connect = lambda c, *_: [c.subscribe(t, qos=1) for t in subs]   # 다시 붙어도 구독을 되살린다
         self.client.connect_async(host, port, keepalive=30)  # 브로커가 늦게 떠도 알아서 다시 붙는다
         self.client.loop_start()
 
@@ -57,6 +65,21 @@ class MqttCommander:
     def send_fault(self, payload: dict) -> None:
         """제어 화면의 고장·조짐 명령."""
         self._publish(self.fault_topic, payload)
+
+    def _on_ack(self, _c, _u, msg) -> None:
+        try:
+            wo_id = str(json.loads(msg.payload)["wo_id"])
+        except (ValueError, KeyError, TypeError):
+            log.warning("잘못된 작업지시 수신 확인 %r", msg.payload[:200])
+            return
+        with self._rlock:
+            self._received.add(wo_id)
+
+    def take_received(self) -> set[str]:
+        """지난번 이후 시뮬레이터가 받았다고 알려 온 작업지시 ID. 이 함수가 있으면 MES가 확인을 기다린다(결정 0033)."""
+        with self._rlock:
+            got, self._received = self._received, set()
+        return got
 
     def _on_snapshot(self, _c, _u, msg) -> None:
         try:

@@ -50,6 +50,8 @@ def test_history_runs_the_whole_order_flow():
     assert len(shipped) >= len(rows["customer_order"]) - 8      # 마지막 2~3일 주문만 남는다
     done = {e.data["wo_id"] for e in sink.events if e.type == "wo_done"}
     assert all(r[10] is not None for r in rows["work_order"] if r[0] in done)   # 끝난 작업지시는 모두 하달됐던 것
+    # 결정 0033: 과거 데이터는 공장에 바로 넣었으니 하달한 것은 모두 받은 것(DB에 옮겨도 실시간 MES가 다시 보내지 않는다)
+    assert all(r[11] == r[10] for r in rows["work_order"] if r[10] is not None)
     assert len(rows["schedule_run"]) > DAYS                     # 새 LOT·고장마다 다시 계획
     assert len(rows["purchase_order"]) > 2                      # 처음 재고 + 재주문 발주
     kinds = [(e.machine, e.type) for e in sink.events if e.type in ("breakdown", "maintenance")]

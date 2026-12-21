@@ -57,6 +57,11 @@ def workorder_cmd_topic(cfg: FactoryConfig, machine: str = "+") -> str:
     return machine_topic(cfg, machine, "cmd/workorder")
 
 
+def workorder_ack_topic(cfg: FactoryConfig) -> str:
+    """작업지시를 받았다는 확인 {"wo_id": ...}. 저널에 적은 뒤 보낸다. 백엔드는 이 확인이 없으면 다시 보낸다(결정 0033)."""
+    return f"factory/{cfg.uns['site']}/sim/ack/workorder"
+
+
 def parse_workorder(payload: bytes) -> WorkOrder:
     d = json.loads(payload)
     return WorkOrder(wo_id=str(d["wo_id"]), lot_id=str(d["lot_id"]), seq=int(d["seq"]), process=str(d["process"]),

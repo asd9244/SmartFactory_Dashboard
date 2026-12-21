@@ -146,6 +146,7 @@ scheduling:
   method: cpsat             # cpsat(OR-Tools) | edd(납기 빠른 순, 비교 기준) | fifo(4일차까지: 만든 순서대로 바로 다 보냄)
   auto_maintenance: true    # 예지보전 경고가 나면 계획 보전 명령을 보낸다(지금 깎는 제품을 마친 뒤 시작). 보전이 시작되면 재스케줄
   dispatch_ahead: 1         # 설비마다 "보냈지만 아직 시작 안 한 작업"을 이만큼까지만 미리 보낸다. 나머지는 다시 계획할 수 있다
+  dispatch_resend_s: 5      # 하달한 작업지시를 시뮬레이터가 받았다고 알려 오지 않으면 이 간격(현실 초)으로 다시 보낸다(결정 0033)
   due_margin_hours: 8       # 안전 여유: 납기를 이만큼 앞당겨 계획한다(가공 시간 흔들림·고장 대비. 0/8/16/24 비교, docs/eval/5일차-스케줄링.md)
   horizon_hours: 72         # 간트 차트에 보여 주는 앞으로의 기간(공장 시간)
   weights:                  # 목표 = 지연 분 x tardiness + 셋업 분 x setup + LOT 완료 시각(분) x completion

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -53,6 +54,12 @@ class MesService:
         self.method = self.sched.get("method", "fifo")
         self.hold = self.method != "fifo"
         self.ahead = int(self.sched.get("dispatch_ahead", 1))
+        # 결정 0033: 받았다는 확인을 주는 명령 담당(MQTT)이면 확인을 기다리고, 없으면 resend_s초(현실)마다 다시 보낸다.
+        # 공장에 바로 넣는 명령 담당(과거 데이터·트윈·시험)은 보내자마자 받은 것으로 본다
+        self._track = hasattr(commander, "take_received")
+        self.resend_s = float(self.sched.get("dispatch_resend_s", 5))
+        self._sent_at: dict[str, float] = {}   # 작업지시 ID -> 마지막으로 보낸 현실 시각(monotonic)
+        self._mono = time.monotonic
         self._triggers: list[str] = []
         self._down: set[str] | None = None   # 고장·보전 중인 설비(새로 멈춘 설비를 찾는 데 쓴다)
         self.last_result = None
@@ -264,6 +271,8 @@ class MesService:
     # ---- 7. 하달 ----
     def dispatch(self, now: datetime) -> int:
         """아직 하달 못 한 작업지시를 설비로 보낸다. 보내지 못하면 다음 번에 다시 시도한다."""
+        if self._track and not self._confirm_and_resend(now):
+            return 0
         if self.hold:
             return self._dispatch_next(now)
         sent = 0
@@ -273,9 +282,39 @@ class MesService:
             except (ConnectionError, RuntimeError, ValueError) as e:
                 log.warning("작업지시 하달 실패(%s), 다음에 다시 시도: %s", wo.wo_id, e)
                 break
-            self.repo.mark_dispatched(wo.wo_id, now)
+            self._mark_sent(wo.wo_id, now)
             sent += 1
         return sent
+
+    def _mark_sent(self, wo_id: str, now: datetime) -> None:
+        self.repo.mark_dispatched(wo_id, now, received=not self._track)
+        if self._track:
+            self._sent_at[wo_id] = self._mono()
+
+    def _confirm_and_resend(self, now: datetime) -> bool:
+        """결정 0033: 받았다는 확인을 DB에 적고, 보낸 지 resend_s초가 지나도 확인이 없는 작업지시를 다시 보낸다.
+        브로커만 받고 시뮬레이터에 닿지 못한 작업지시(브로커·시뮬레이터 재시작 사이)가 영원히 '보냄'으로 남아
+        설비 대기열이 막히는 것을 막는다. 시뮬레이터는 같은 작업지시를 두 번 받으면 무시한다.
+        브로커가 끊겨 다시 보내지 못하면 False(이번 주기에는 새로 보내지 않는다)."""
+        got = self.commander.take_received()
+        if got:
+            self.repo.mark_received(sorted(got), now)
+            for i in got:
+                self._sent_at.pop(i, None)
+        t = self._mono()
+        for wo, ml in self.repo.unreceived():
+            last = self._sent_at.get(wo.wo_id)
+            if last is not None and t - last < self.resend_s:
+                continue
+            try:
+                self.commander.send_work_order(wo.machine_id, wo.payload(ml))
+            except (ConnectionError, RuntimeError, ValueError) as e:
+                log.warning("작업지시 다시 보내기 실패(%s), 다음에 다시 시도: %s", wo.wo_id, e)
+                return False
+            if last is not None:   # 백엔드가 막 켜졌을 때(last 없음)는 조용히 다시 보낸다
+                log.warning("작업지시 %s: 받았다는 확인이 %g초 없어 다시 보냄", wo.wo_id, self.resend_s)
+            self._sent_at[wo.wo_id] = t
+        return True
 
     def _dispatch_next(self, now: datetime) -> int:
         undisp = self.repo.undispatched()
@@ -304,7 +343,7 @@ class MesService:
                 except (ConnectionError, RuntimeError, ValueError) as e:
                     log.warning("작업지시 하달 실패(%s), 다음에 다시 시도: %s", wo.wo_id, e)
                     return sent
-                self.repo.mark_dispatched(wo.wo_id, now)
+                self._mark_sent(wo.wo_id, now)
                 queued[m] = queued.get(m, 0) + 1
                 pred_row = rows.get(wo.wo_id)
                 if pred_row is not None:

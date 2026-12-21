@@ -35,7 +35,7 @@ COLUMNS = {
     "purchase_order": "po_id, material, qty, ordered_ts, due_ts, received_ts",
     "product_lot": "lot_id, order_id, product, qty, material_lot, created_ts, kind, material, issued_ts",
     "work_order": ("wo_id, lot_id, seq, process, machine_id, product, qty, planned_start, planned_end, created_ts, "
-                   "dispatched_ts"),
+                   "dispatched_ts, received_ts"),
     "schedule_run": "run_id, ts, trigger, method, status, n_ops, tardy_min, setup_min, objective, items",
 }
 

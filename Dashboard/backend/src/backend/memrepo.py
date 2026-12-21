@@ -171,8 +171,21 @@ class MemRepo:
                       key=lambda w: (w["created_ts"], w["lot_id"], w["seq"]))[:limit]
         return [(w["plan"], self.lots[w["lot_id"]]["material_lot"]) for w in rows]
 
-    def mark_dispatched(self, wo_id: str, ts: datetime) -> None:
+    def mark_dispatched(self, wo_id: str, ts: datetime, received: bool = False) -> None:
         self.wos[wo_id]["dispatched_ts"] = ts
+        self.wos[wo_id]["received_ts"] = ts if received else None
+
+    def unreceived(self, limit: int = 500) -> list[tuple[WorkOrderPlan, str]]:
+        rows = sorted((w for w in self.wos.values()
+                       if w["dispatched_ts"] is not None and w.get("received_ts") is None),
+                      key=lambda w: (w["dispatched_ts"], w["lot_id"], w["seq"]))[:limit]
+        return [(w["plan"], self.lots[w["lot_id"]]["material_lot"]) for w in rows]
+
+    def mark_received(self, wo_ids: list[str], ts: datetime) -> None:
+        for i in wo_ids:
+            w = self.wos.get(i)
+            if w is not None and w["dispatched_ts"] is not None and w.get("received_ts") is None:
+                w["received_ts"] = ts
 
     def update_plan(self, rows) -> None:
         for wid, m, a, b in rows:
@@ -230,7 +243,7 @@ class MemRepo:
                              lt["created_ts"], lt["kind"], lt["material"], lt["issued_ts"]) for lt in self.lots.values()],
             "work_order": [(w["wo_id"], w["lot_id"], w["seq"], w["plan"].process, w["machine_id"], w["product"],
                             w["qty"], w["plan"].planned_start, w["plan"].planned_end, w["created_ts"],
-                            w["dispatched_ts"]) for w in self.wos.values()],
+                            w["dispatched_ts"], w.get("received_ts")) for w in self.wos.values()],
             "schedule_run": [(i, r["ts"], r["trigger"], r["method"], r["status"], r["n_ops"], r["tardy_min"],
                               r["setup_min"], r["objective"], json.dumps(r["items"], ensure_ascii=False))
                              for i, r in enumerate(self.runs, 1)],

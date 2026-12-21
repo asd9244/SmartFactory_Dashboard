@@ -122,10 +122,12 @@ CREATE TABLE work_order (
     planned_end   timestamptz NOT NULL,
     created_ts    timestamptz NOT NULL,
     dispatched_ts timestamptz,
+    received_ts   timestamptz,
     UNIQUE (lot_id, seq)
 );
 CREATE INDEX work_order_machine ON work_order (machine_id, planned_end DESC);
 CREATE INDEX work_order_undispatched ON work_order (created_ts) WHERE dispatched_ts IS NULL;
+CREATE INDEX work_order_unreceived ON work_order (dispatched_ts) WHERE dispatched_ts IS NOT NULL AND received_ts IS NULL;
 COMMENT ON TABLE  work_order               IS '작업지시: 제품 LOT 하나의 공정 하나를 설비 하나에서 한다. 진행 상황은 machine_event에서 계산';
 COMMENT ON COLUMN work_order.wo_id         IS '작업지시 ID (<LOT ID>-<공정 순번>)';
 COMMENT ON COLUMN work_order.lot_id        IS '제품 LOT';
@@ -138,6 +140,7 @@ COMMENT ON COLUMN work_order.planned_start IS '계획 시작 (공장 시각)';
 COMMENT ON COLUMN work_order.planned_end   IS '계획 종료 (공장 시각)';
 COMMENT ON COLUMN work_order.created_ts    IS '만든 시각 (공장 시각)';
 COMMENT ON COLUMN work_order.dispatched_ts IS '설비에 하달한 시각 (공장 시각). NULL이면 아직 못 보냄';
+COMMENT ON COLUMN work_order.received_ts   IS '시뮬레이터가 받았다고 알려 온 시각 (공장 시각). 하달했는데 NULL이면 MES가 다시 보낸다(결정 0033)';
 
 CREATE TABLE sim_truth (
     ts    timestamptz NOT NULL,

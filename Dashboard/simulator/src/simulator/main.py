@@ -14,7 +14,7 @@ from .core import Factory
 from . import errlog
 from .journal import Journal, config_fingerprint, replay
 from .mqtt_io import (MqttSink, fault_cmd_topic, make_client, parse_fault, parse_workorder, snapshot_cmd_topic,
-                      snapshot_topic, speed_cmd_topic, start, workorder_cmd_topic)
+                      snapshot_topic, speed_cmd_topic, start, workorder_ack_topic, workorder_cmd_topic)
 from .runner import RealtimeRunner
 
 log = logging.getLogger("simulator")
@@ -98,9 +98,12 @@ def main() -> None:
             wo = parse_workorder(msg.payload)
             if journal:
                 journal.received(wo)  # 수신 확인(PUBACK)은 이 함수가 끝난 뒤 나간다
-            runner.submit(wo)
+            runner.submit(wo)         # 같은 작업지시를 다시 받으면 공장이 무시한다
         except (ValueError, KeyError, TypeError) as e:
             log.warning("잘못된 작업지시 %r: %s", msg.payload[:200], e)
+            return
+        # 저널에 적은 뒤 백엔드에 받았다고 알린다. 다시 받은 것에도 알린다(앞선 확인이 사라졌을 수 있다). 결정 0033
+        client.publish(workorder_ack_topic(cfg), json.dumps({"wo_id": wo.wo_id}), qos=1)
 
     client.message_callback_add(speed_cmd_topic(cfg), on_cmd)
     def on_fault(_c, _u, msg):

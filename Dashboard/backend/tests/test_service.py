@@ -196,6 +196,63 @@ def test_dispatch_retries_after_failure(env):
     assert sql(url, "SELECT count(*) FROM work_order WHERE dispatched_ts IS NULL")[0][0] == 0
 
 
+class AckCommander(FakeCommander):
+    """시뮬레이터가 받았다는 확인을 주는 명령 담당(MQTT 흉내). lose에 든 작업지시는 첫 번째만 브로커에서 사라진다."""
+
+    def __init__(self, lose=()):
+        super().__init__()
+        self.lose, self.acks = set(lose), set()
+
+    def send_work_order(self, machine_id, payload):
+        super().send_work_order(machine_id, payload)
+        if payload["wo_id"] in self.lose:
+            self.lose.discard(payload["wo_id"])      # 이번 것은 시뮬레이터에 닿지 않음(확인 없음)
+        else:
+            self.acks.add(payload["wo_id"])
+
+    def take_received(self):
+        got, self.acks = self.acks, set()
+        return got
+
+
+def _unreceived(url):
+    return [r[0] for r in sql(url, "SELECT wo_id FROM work_order WHERE dispatched_ts IS NOT NULL AND received_ts IS NULL")]
+
+
+def test_lost_work_order_is_sent_again_until_received(hold):
+    """결정 0033: 브로커는 받았지만 시뮬레이터에 닿지 않은 작업지시를 확인이 없으면 다시 보낸다(2032년 멈춤 재발 방지)."""
+    url, repo, _, _ = hold
+    clock = [0.0]
+    cmd = AckCommander()
+    svc = MesService(CFG, repo, cmd)
+    svc._mono = lambda: clock[0]
+    svc.add_order(T0, "고객사1", "A", 30, 3)
+    lost = {f"{OID}-01-L1-1"}                                # 첫 LOT의 선반 작업지시가 사라진다
+    cmd.lose = set(lost)
+    svc.tick(T0)
+    assert lost <= {p["wo_id"] for _, p in cmd.sent}
+    clock[0] = 1.0
+    svc.tick(T0 + timedelta(minutes=1))                     # 확인을 DB에 적는다. 아직 5초 안이라 다시 보내지 않는다
+    assert set(_unreceived(url)) - cmd.acks == lost          # 그 밖의 미확인은 방금 보내 확인이 아직 안 적힌 것뿐
+    n = len(cmd.sent)
+    clock[0] = 1.0 + CFG.raw["scheduling"]["dispatch_resend_s"]
+    svc.tick(T0 + timedelta(minutes=2))                     # 확인이 없던 것만 다시 보낸다
+    again = [p["wo_id"] for _, p in cmd.sent[n:] if p["wo_id"] in lost]
+    assert sorted(again) == sorted(lost)
+    svc.tick(T0 + timedelta(minutes=3))
+    assert _unreceived(url) == []
+    sent_ids = [p["wo_id"] for _, p in cmd.sent]
+    assert all(sent_ids.count(w) == 1 for w in set(sent_ids) - lost)   # 받은 것은 다시 보내지 않는다
+
+
+def test_direct_commander_counts_as_received(hold):
+    """확인 기능이 없는 명령 담당(공장에 바로 넣는 과거 데이터·트윈)은 보내자마자 받은 것으로 적는다."""
+    url, repo, cmd, svc = hold
+    svc.add_order(T0, "고객사1", "A", 30, 3)
+    svc.tick(T0)
+    assert cmd.sent and _unreceived(url) == []
+
+
 def test_forecast_shows_breakdown_as_delay_cause(env):
     url, repo, cmd, svc = env
     svc.add_order(T0, "고객사1", "A", 30, 3)

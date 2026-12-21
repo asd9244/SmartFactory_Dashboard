@@ -192,9 +192,26 @@ ORDER BY e.ts OFFSET %s LIMIT 1""", (order_id, n - 1))
                                r["qty"], r["planned_start"], r["planned_end"], r["created_ts"]), r["material_lot"])
                 for r in rows]
 
-    def mark_dispatched(self, wo_id: str, ts: datetime) -> None:
+    def mark_dispatched(self, wo_id: str, ts: datetime, received: bool = False) -> None:
+        """received=True: 공장에 바로 넣어 받은 것이 확실할 때(과거 데이터 생성). 결정 0033"""
         with self.pool.connection() as conn:
-            conn.execute("UPDATE work_order SET dispatched_ts = %s WHERE wo_id = %s", (ts, wo_id))
+            conn.execute("UPDATE work_order SET dispatched_ts = %s, received_ts = %s WHERE wo_id = %s",
+                         (ts, ts if received else None, wo_id))
+
+    def unreceived(self, limit: int = 500) -> list[tuple[WorkOrderPlan, str]]:
+        """하달했는데 시뮬레이터가 받았다고 알려 오지 않은 작업지시(결정 0033)."""
+        rows = self._all(
+            "SELECT w.*, l.material_lot FROM work_order w JOIN product_lot l USING (lot_id) "
+            "WHERE w.dispatched_ts IS NOT NULL AND w.received_ts IS NULL "
+            "ORDER BY w.dispatched_ts, w.lot_id, w.seq LIMIT %s", (limit,))
+        return [(WorkOrderPlan(r["wo_id"], r["lot_id"], r["seq"], r["process"], r["machine_id"], r["product"],
+                               r["qty"], r["planned_start"], r["planned_end"], r["created_ts"]), r["material_lot"])
+                for r in rows]
+
+    def mark_received(self, wo_ids: list[str], ts: datetime) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE work_order SET received_ts = %s WHERE wo_id = ANY(%s) AND received_ts IS NULL "
+                         "AND dispatched_ts IS NOT NULL", (ts, list(wo_ids)))
 
     # ---- 스케줄(5일차) ----
     def update_plan(self, rows: list[tuple[str, str, datetime, datetime]]) -> None:
