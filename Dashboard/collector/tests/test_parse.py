@@ -59,3 +59,5 @@ def test_log_row_and_snapshot_reply_ignored():
     assert isinstance(r, LogRow) and r.service == "backend" and r.repeat == 2 and r.real_ts.tzinfo is not None
     # 트윈 상태 요약 답에는 ts가 없다: 예전에는 "해석 못 한 메시지" 경고가 났다
     assert parse("factory/plant1/sim/snapshot", b'{"req": "a", "snapshot": {}}') is None
+    # 작업지시 받음 확인(결정 0033)도 백엔드가 받는다: ts가 없어 경고가 났다
+    assert parse("factory/plant1/sim/ack/workorder", b'{"wo_id": "W1"}') is None

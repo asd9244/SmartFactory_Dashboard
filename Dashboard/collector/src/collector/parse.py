@@ -58,12 +58,12 @@ def parse(topic: str, payload: bytes) -> Row | None:
     """factory/{site}/{area}/{line}/{machine}/{metric}, factory/{site}/sim/clock, factory/{site}/sim/truth,
     factory/{site}/sys/log.
 
-    명령 토픽(.../cmd/...), 트윈의 상태 요약 답(sim/snapshot, 백엔드가 받는다)과 모르는 토픽은 None.
+    명령 토픽(.../cmd/...), 백엔드가 받는 sim 답(sim/snapshot, sim/ack/workorder)과 모르는 토픽은 None.
     """
     parts = topic.split("/")
     if not parts or parts[0] != "factory" or "cmd" in parts:
         return None
-    if len(parts) == 4 and parts[2] == "sim" and parts[3] not in ("clock", "truth"):
+    if len(parts) >= 4 and parts[2] == "sim" and not (len(parts) == 4 and parts[3] in ("clock", "truth")):
         return None
     body = json.loads(payload)
     if len(parts) == 4 and parts[2:] == ["sys", "log"]:
