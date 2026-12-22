@@ -9,6 +9,8 @@ export type SimSettings = {
   shifts: { name: string; start: string; hours: number }[];
   lot_defect_alert: number;   // LOT 불량률이 이 값을 넘으면 빨간색
   list_rows: number;          // 긴 표에서 처음 보이는 줄 수
+  heartbeat_s: number;        // 화면이 보이는 동안 "보고 있음" 신호 간격(현실 초)
+  idle_pause_s: number;       // 신호가 이 초 동안 없으면 공장 시간이 멈춘다(결정 0034)
 };
 
 export type WorkOrder = {
@@ -216,7 +218,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+// 화면이 보이는 동안 보내는 "보고 있음" 신호(결정 0034). 실패해도 화면에는 알리지 않는다
+const heartbeat = () => fetch("/api/viewer/heartbeat", { method: "POST" }).catch(() => undefined);
+
 export const api = {
+  heartbeat,
   machines: () => get<MachineInfo[]>("/api/machines"),
   sim: () => get<SimSettings>("/api/sim"),
   machineStatus: () => get<MachineStatus[]>("/api/machines/status"),

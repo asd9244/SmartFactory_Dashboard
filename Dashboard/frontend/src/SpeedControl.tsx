@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 
-type Props = { options: number[]; current?: number };
+type Props = { options: number[]; current?: number; idlePauseS?: number };
 
 // 배속 버튼과 멈춤 버튼. 시뮬레이터가 멈추면 배속 0으로 알려 온다(current === 0).
 // 누르면 backend에 요청하고, 시뮬레이터가 실제로 바꾼 값(current)이 돌아오면 강조가 옮겨 간다.
-export function SpeedControl({ options, current }: Props) {
+export function SpeedControl({ options, current, idlePauseS }: Props) {
   const [pending, setPending] = useState<number>();   // 바꾸는 중인 배속(0 = 멈춤)
   const [error, setError] = useState<string>();
   const paused = current === 0;
@@ -43,7 +43,8 @@ export function SpeedControl({ options, current }: Props) {
   return (
     <div className="speed">
       <button className={`pause${paused ? " on" : ""}`} onClick={togglePause} disabled={pending !== undefined}
-              aria-pressed={paused} title={paused ? "공장 시간을 다시 흐르게 합니다" : "공장 시간을 멈춥니다. 화면은 멈춘 시각 그대로 볼 수 있습니다"}>
+              aria-pressed={paused} title={(paused ? "공장 시간을 다시 흐르게 합니다" : "공장 시간을 멈춥니다. 화면은 멈춘 시각 그대로 볼 수 있습니다")
+                     + (idlePauseS ? `. 이 화면을 ${Math.round(idlePauseS / 60)}분 넘게 아무도 보지 않으면 저절로 멈춥니다` : "")}>
         {pending === 0 ? "멈추는 중…" : pending === -1 ? "시작하는 중…" : paused ? "다시 시작" : "멈춤"}
       </button>
       <span className="label">배속</span>

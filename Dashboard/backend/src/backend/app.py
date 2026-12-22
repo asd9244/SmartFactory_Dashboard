@@ -62,6 +62,8 @@ class SimSettings(BaseModel):
     shifts: list[ShiftInfo]
     lot_defect_alert: float     # LOT 불량률이 이 값을 넘으면 빨간색(설정 screen 절)
     list_rows: int              # 긴 표에서 처음 보이는 줄 수
+    heartbeat_s: float          # 화면이 보이는 동안 "보고 있음" 신호를 보내는 간격(현실 초, 설정 viewer 절)
+    idle_pause_s: float         # 신호가 이 초(현실) 동안 없으면 공장 시간을 멈춘다
 
 
 class SpeedRequest(BaseModel):
@@ -107,7 +109,12 @@ async def lifespan(app: FastAPI):
         cmdr = app.state.commander
         app.state.pdm.on_warning = lambda m, cause: cmdr.send_fault(
             {"cmd_id": uuid.uuid4().hex[:12], "machine": m, "kind": f"maintain_{cause}"})
+    from . import viewer
+    app.state.viewer = viewer.ViewerWatch(VIEWER_IDLE_S)
     if getattr(app.state, "start_mes_loop", True):
+        # 화면을 보고 있을 때만 공장 시간이 흐른다(결정 0034): 신호가 끊기면 멈춤 명령
+        cmdr2 = app.state.commander
+        threads.append(viewer.start_loop(app.state.viewer, app.state.repo.clock, lambda: cmdr2.set_paused(True), stop))
         # MES·ERP: 1초(현실)마다 공장 시각을 보고 주문·입고·출하·자재·발주·하달을 처리한다
         threads.append(start_loop(app.state.mes, app.state.repo.clock, stop))
         # 예지보전: 2초(현실)마다 새 센서 값으로 가공 1시간 단위 점수를 낸다(4일차)
@@ -124,6 +131,9 @@ async def lifespan(app: FastAPI):
         if close:
             close()
 
+
+VIEWER_HEARTBEAT_S = float((CFG.raw.get("viewer") or {}).get("heartbeat_s", 30))
+VIEWER_IDLE_S = float((CFG.raw.get("viewer") or {}).get("idle_pause_s", 300))
 
 app = FastAPI(title="SmartFactory Dashboard API", lifespan=lifespan)
 app.include_router(mes_router)
@@ -167,6 +177,8 @@ def sim_settings():
                 for s in CFG.shifts],
         lot_defect_alert=float((CFG.raw.get("screen") or {}).get("lot_defect_alert", 0.05)),
         list_rows=int((CFG.raw.get("screen") or {}).get("list_rows", 10)),
+        heartbeat_s=VIEWER_HEARTBEAT_S,
+        idle_pause_s=VIEWER_IDLE_S,
     )
 
 
@@ -191,6 +203,12 @@ def set_paused(req: PauseRequest, c=Depends(commander)):
     except (ConnectionError, RuntimeError, ValueError) as e:
         raise HTTPException(503, f"시뮬레이터에 명령을 보내지 못했습니다: {e}") from e
     return {"requested_paused": req.paused}
+
+
+@app.post("/api/viewer/heartbeat", status_code=204)
+def viewer_heartbeat():
+    """화면이 보이는 동안 보내는 "보고 있음" 신호. 끊긴 지 idle_pause_s가 지나면 공장 시간을 멈춘다(결정 0034)."""
+    app.state.viewer.seen()
 
 
 @app.get("/api/clock", response_model=Clock)

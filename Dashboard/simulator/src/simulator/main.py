@@ -71,7 +71,8 @@ def main() -> None:
                             on_submit=journal.submitted if journal else None,
                             on_pause=lambda t: sink.clock(t, 0),
                             hold=(lambda: not ua_server.alive) if ua_server else None)
-    if journal and journal.restored.paused:   # 멈춘 채로 꺼졌으면 멈춘 채로 켠다
+    # 멈춘 채로 꺼졌으면 멈춘 채로 켠다. 설정 viewer.start_paused면 항상 멈춘 채로 켠다(결정 0034: 사람이 눌러야 돈다)
+    if (journal and journal.restored.paused) or (cfg.raw.get("viewer") or {}).get("start_paused", False):
         runner.set_paused(True)
     if journal:
         for item in journal.restored.pending:  # 받았지만 넣기 전에 꺼진 작업지시·고장 명령

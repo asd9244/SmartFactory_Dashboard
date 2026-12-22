@@ -16,6 +16,7 @@ import { WorkPage } from "./WorkPage";
 import { href } from "./route";
 import { formatMD } from "./time";
 import { useLive } from "./useLive";
+import { useViewerHeartbeat } from "./useViewerHeartbeat";
 
 // 화면 탭. lede는 제목 아래 한 줄 설명(생산 흐름은 화면이 직접 제목을 그린다)
 const PAGES = [
@@ -44,6 +45,7 @@ export default function App() {
   const [machines, setMachines] = useState<MachineInfo[]>([]);
   const [sim, setSim] = useState<SimSettings>();
   const [error, setError] = useState<string>();
+  useViewerHeartbeat(sim?.heartbeat_s);   // 이 탭이 보이는 동안만 "보고 있음" 신호(결정 0034)
   const live = useLive();   // 공장 시각과 설비 상태: WebSocket(끊기면 폴링)
   const clock = live.data?.clock;
   const page = path[0] as PageKey;
@@ -71,7 +73,7 @@ export default function App() {
           <div className="clock" aria-live="polite">
             <span title="공장 시각"><strong>{clock ? formatMD(clock.factory_ts) : "—"}</strong></span>
             {clock?.speed === 0 && <span className="tag stop" style={{ margin: 0 }}>멈춤</span>}
-            <SpeedControl options={sim?.speed_options ?? []} current={clock?.speed} />
+            <SpeedControl options={sim?.speed_options ?? []} current={clock?.speed} idlePauseS={sim?.idle_pause_s} />
             <span className={`live${live.connected ? " on" : ""}`} title="실시간 연결 방식">
               <i aria-hidden />{live.connected ? "실시간" : "재연결 중"}
             </span>

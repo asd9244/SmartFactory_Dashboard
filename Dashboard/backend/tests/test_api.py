@@ -201,3 +201,12 @@ def test_errors_from_pg_filter_and_counts():
             assert counts == {("backend", "WARNING"): 1, ("backend", "ERROR"): 5, ("simulator", "CRITICAL"): 1}
         finally:
             repo.close()
+
+
+def test_viewer_heartbeat(client):
+    """화면의 "보고 있음" 신호(결정 0034). 간격과 멈춤 기준은 /api/sim으로 화면에 알린다."""
+    app.state.viewer._last_seen -= 1000
+    assert client.post("/api/viewer/heartbeat").status_code == 204
+    assert app.state.viewer.idle_s() < 5
+    sim = client.get("/api/sim").json()
+    assert sim["heartbeat_s"] == 30 and sim["idle_pause_s"] == 300

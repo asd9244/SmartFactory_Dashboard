@@ -144,3 +144,10 @@ def test_fingerprint_ignores_twin_settings():
     raw = {k: v for k, v in CFG.raw.items() if k != "twin"}
     assert config_fingerprint(raw) == config_fingerprint({**raw, "twin": {"tick_min": 99}})
     assert config_fingerprint(raw) != config_fingerprint({**raw, "seed": raw["seed"] + 1})
+
+
+def test_fingerprint_ignores_viewer_settings():
+    """볼 때만 돌기 설정(결정 0034)은 공장 결과와 무관하다: 바꿔도 지문이 같아 이어 돌릴 수 있다."""
+    raw = {k: v for k, v in CFG.raw.items() if k != "viewer"}
+    assert config_fingerprint(raw) == config_fingerprint({**raw, "viewer": {"start_paused": False, "idle_pause_s": 1}})
+    assert CFG.raw["viewer"]["start_paused"] is True   # 켤 때 항상 멈춘 채로

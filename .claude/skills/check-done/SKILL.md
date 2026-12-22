@@ -40,6 +40,7 @@ CLAUDE.md의 완료 기준을 점검한다. 넷 중 하나라도 빠지면 "완�
    - 한 번 돌고 끝나는 단계(compose에서 `restart: "no"`인 서비스, 예: 과거 데이터 생성)는 running이 아니라 exited(0)이어야 한다. 로그 마지막 줄에 "완료"가 있는지 본다. 이 단계 때문에 처음 띄우는 데 몇 분 걸린다.
    - 1분쯤 기다린 뒤 `docker compose -p sf-check logs --no-color`에서 `error`, `Traceback`, `exception`을 찾아(대소문자 무시) 서비스별로 적는다.
 5. 데이터가 끝까지 흐르는지 본다.
+   - 볼 때만 흐름(결정 0034): `/api/clock`의 speed가 0인지(켤 때 멈춤) 본다. 그다음 멈춤 POST로 다시 흐르게 하고, 점검이 끝날 때까지 백그라운드로 30초마다 `POST /api/viewer/heartbeat`를 보낸다(안 보내면 5분 뒤 저절로 멈춰 아래 확인이 틀어진다).
    - backend: `/api/health`가 200인지. 그 밖의 GET API(backend 코드에서 목록을 읽는다)가 오류 없이 응답하는지. 필수 값(경로의 설비 ID, `metric` 같은 쿼리 값)은 코드와 다른 API 응답에서 읽어 채운다. 빠뜨리면 422가 나는데 그건 점검 실수다.
    - 화면: 화면 포트(docker-compose.yml에서 읽는다)의 첫 페이지가 200인지.
    - 실시간 연결: backend 코드에서 WebSocket 경로를 읽어, 화면 포트를 거쳐 붙는다. 3초 동안 메시지를 1개 이상 받는지 본다. 예: `node -e "const ws=new WebSocket('ws://localhost:<화면 포트><경로>');let n=0;ws.onmessage=()=>n++;setTimeout(()=>{console.log(n);process.exit(0)},3000)"`
