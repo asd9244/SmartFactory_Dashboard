@@ -254,7 +254,12 @@ def test_twin_rows_from_pg_match_memrepo(start):
             repo.close()
     got = twin.load_repo(cfg, twin.TwinState(snap=st.snap, rows=rows))
     want = twin.load_repo(cfg, st)
-    g, w = got.open_wos(), want.open_wos()
+    # 아직 설비에 보내지 않은 작업지시의 계획 시각은 DB에 최신 값만 있다(cut 뒤 재스케줄로 바뀜). 트윈은 시작할 때
+    # 남은 작업을 다시 계획하므로(twin.run) 결과에 영향이 없다. 그 값과 그 값으로 정해지는 순서는 빼고 비교한다
+    def wos(repo):
+        return sorted(({**r, "planned_start": None} if not r["dispatched"] else r for r in repo.open_wos()),
+                      key=lambda r: r["wo_id"])
+    g, w = wos(got), wos(want)
     bad = [(a["wo_id"], k, a[k], b[k]) for a, b in zip(g, w) for k in a if a[k] != b[k]]
     assert not bad and len(g) == len(w), bad[:5]
     # 재고 배정 수량(allocated)은 DB에 최신 값만 있어 cut 시각으로 되돌리지 못한다(알려진 한계, 결정 0025).
