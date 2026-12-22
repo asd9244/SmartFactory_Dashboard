@@ -193,6 +193,16 @@ def _passes_by_order(sink):
     return out
 
 
+def _last_inspection_by_order(sink):
+    """주문별 마지막 검사 시각(합격·불합격 모두)."""
+    out = {}
+    for e in sink.events:
+        if e.type == "part_done" and "pass" in e.data:
+            oid = e.data["lot_id"].rsplit("-", 1)[0]
+            out[oid] = max(out.get(oid, e.t), e.t)
+    return out
+
+
 def test_injected_faults_happened(world):
     causes = {(e.machine, e.data["cause"]) for e in world["sink"].events if e.type == "breakdown"}
     assert ("M-01", "bearing") in causes and ("G-01", "random") in causes
@@ -206,6 +216,7 @@ def test_breakdown_shows_up_as_delay_reason(world):
 def test_orders_ship_when_good_reaches_qty(world):
     orders = world["client"].get("/api/orders", params={"limit": 2000}).json()
     passes = _passes_by_order(world["sink"])
+    last = _last_inspection_by_order(world["sink"])
     end = world["end_min"]
     assert len(orders) > 2 * DAYS
     for o in orders:
@@ -216,8 +227,9 @@ def test_orders_ship_when_good_reaches_qty(world):
             got = CFG.minutes_of(__import__("datetime").datetime.fromisoformat(o["shipped_ts"]))
             exp = passes[o["order_id"]][need - 1] if need > 0 else created
             if o["allocated"] and o["inspected"] >= o["make_qty"] and o["good"] < o["make_qty"]:
-                # 검사를 다 했는데 모자라 완제품 재고로 채운 주문: 채운 그 MES 주기에 출하(결정 0017)
-                assert exp - 1e-3 <= got <= exp + STEP   # DB 시각은 마이크로초 단위
+                # 검사를 다 했는데 모자라 완제품 재고로 채운 주문: 마지막 검사 뒤 채운 그 MES 주기에 출하(결정 0017)
+                done = last[o["order_id"]]
+                assert got == pytest.approx(exp, abs=1e-6) or done - 1e-3 <= got <= done + STEP   # DB 시각은 마이크로초
             else:
                 assert got == pytest.approx(exp, abs=1e-6)
             assert o["late"] == (o["margin_hours"] < 0)

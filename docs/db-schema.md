@@ -41,7 +41,7 @@ DB: TimescaleDB(PostgreSQL). 만드는 SQL은 [Dashboard/db/init.sql](../Dashboa
 | maintained | 계획 보전 끝 | `kind`, `maint_min`(걸린 분) |
 
 ## customer_order
-고객 주문(ERP). 매일 08:00 무작위 주문(시드로 재현), 제어 화면에서 추가한 주문. 결정 0014.
+고객 주문(ERP). 매일 08:00~18:00 사이 주문마다 무작위 시각에 들어오는 주문(시드로 재현, 결정 0035), 제어 화면에서 추가한 주문. 결정 0014.
 
 | 열 | 형 | 설명 |
 |---|---|---|

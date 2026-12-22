@@ -14,15 +14,20 @@ ORD = CFG.raw["orders"]
 def test_orders_follow_config_and_are_reproducible():
     days = [erp.orders_for_day(CFG, d) for d in range(60)]
     assert days[3] == erp.orders_for_day(CFG, 3)                    # 같은 시드·같은 날 -> 같은 주문
-    release, orders = days[1]
-    assert release == CFG.start_time + timedelta(days=1)       # 시뮬레이션 1일째 08:00
-    assert orders[0].order_id == f"O{release:%Y%m%d}-01"
+    start, orders = days[1]
+    assert start == CFG.start_time + timedelta(days=1)          # 시뮬레이션 1일째 08:00(시간대 시작)
+    assert orders[0].order_id == f"O{start:%Y%m%d}-01"
     allo = [o for _, os_ in days for o in os_]
+    # 주문마다 08:00~18:00 안의 다른 시각에 들어오고, ID 순번은 들어온 순서
+    for s, os_ in days:
+        assert all(s <= o.created_ts < s + timedelta(hours=10) for o in os_)
+        assert [o.created_ts for o in os_] == sorted(o.created_ts for o in os_)
+    assert len({o.created_ts.time() for o in allo}) > 100
     assert all(ORD["per_day"][0] <= len(os_) <= ORD["per_day"][1] for _, os_ in days)
     assert all(ORD["qty"][0] <= o.qty <= ORD["qty"][1] for o in allo)
     assert {(o.due_ts - o.created_ts).days for o in allo} == set(range(ORD["due_days"][0], ORD["due_days"][1] + 1))
     assert {o.product for o in allo} == {"A", "B", "C"}
-    assert 120 <= sum(o.qty for o in allo) / 60 <= 180            # 하루 평균 약 150개
+    assert 130 <= sum(o.qty for o in allo) / 60 <= 185            # 하루 평균 약 157개
 
 
 def test_other_seed_other_orders():

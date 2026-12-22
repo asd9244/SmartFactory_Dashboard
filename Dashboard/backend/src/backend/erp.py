@@ -14,25 +14,36 @@ from simulator.config import FactoryConfig
 from .mes import LotPlan, Order, split_qty
 
 
-def release_time(cfg: FactoryConfig, day: int) -> datetime:
-    h, m = map(int, cfg.raw["orders"]["release_time"].split(":"))
+def _at(cfg: FactoryConfig, day: int, hhmm: str) -> datetime:
+    h, m = map(int, hhmm.split(":"))
     return cfg.start_time.replace(hour=h, minute=m, second=0, microsecond=0) + timedelta(days=day)
 
 
+def order_window(cfg: FactoryConfig, day: int) -> tuple[datetime, datetime]:
+    """day번째 날 주문이 들어오는 시간대 [시작, 끝)."""
+    start, end = cfg.raw["orders"]["hours"]
+    return _at(cfg, day, start), _at(cfg, day, end)
+
+
 def orders_for_day(cfg: FactoryConfig, day: int) -> tuple[datetime, list[Order]]:
-    """day번째 날(0부터)의 ERP 주문. 시드와 날짜로 정해지므로 몇 번 불러도 같다."""
+    """day번째 날(0부터)의 ERP 주문(들어오는 시각 순). 주문마다 시간대 안의 무작위 분에 들어온다.
+    시드와 날짜로 정해지므로 몇 번 불러도 같다. 첫 값은 그날 시간대의 시작."""
     o = cfg.raw["orders"]
-    release = release_time(cfg, day)
+    start, end = order_window(cfg, day)
+    span = int((end - start).total_seconds() // 60)
     r = random.Random(f"{cfg.seed}:orders:{day}")
-    tag = release.strftime("%Y%m%d")
+    tag = start.strftime("%Y%m%d")
+    n = r.randint(*o["per_day"])
+    arrivals = sorted(r.randrange(span) for _ in range(n))
     out = []
-    for i in range(r.randint(*o["per_day"])):
+    for i, minute in enumerate(arrivals):
+        created = start + timedelta(minutes=minute)
         customer = r.choice(o["customers"])
         product = r.choice(o["products"])
         qty = r.randint(*o["qty"])
-        due = release + timedelta(days=r.randint(*o["due_days"]))
-        out.append(Order(f"O{tag}-{i + 1:02d}", customer, product, qty, due, release))
-    return release, out
+        due = created + timedelta(days=r.randint(*o["due_days"]))
+        out.append(Order(f"O{tag}-{i + 1:02d}", customer, product, qty, due, created))
+    return start, out
 
 
 def make_qty(need: int, overage: float) -> int:

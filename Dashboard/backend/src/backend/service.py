@@ -1,6 +1,6 @@
 """MES·ERP 실시간 처리. 공장 시각을 보고 1초(현실)마다 아래를 차례로 한다.
 
-1. 주문: 그날 08:00이 지났으면 ERP 주문을 낸다. 완제품 재고(여유 재고)가 있으면 먼저 끌어 쓰고,
+1. 주문: 들어올 시각(08~18시 중 무작위)이 지난 ERP 주문을 낸다(결정 0035). 완제품 재고(여유 재고)가 있으면 먼저 끌어 쓰고,
    모자란 수량에 여유 수량 2%를 더해 LOT으로 나눈다(결정 0017). LOT은 "자재 대기"로 시작한다.
 2. 입고: 입고 예정 시각이 지난 발주를 입고 처리한다.
 3. 출하·보충: 양품이 주문 수량만큼 모이면 출하한다. LOT을 다 검사했는데도 모자라면
@@ -47,7 +47,8 @@ class MesService:
         faults = cfg.raw.get("faults") or {}
         self.repair_est = {k: sum(v["repair_hours"]) / 2 * 60 for k, v in faults.items() if "repair_hours" in v}
         self.repair_est |= {f"maint_{k}": v["hours"] * 60 for k, v in (faults.get("maintenance") or {}).items()}
-        self._next_day = 0        # 아직 주문을 내지 않은 첫 날(재시작하면 0부터 다시 확인)
+        self._next_day = 0        # 아직 주문을 다 내지 않은 첫 날(재시작하면 0부터 다시 확인)
+        self._released: set[str] = set()   # 그날(_next_day) 이미 낸 주문 ID
         self._stock_ready = False
         self._lock = threading.Lock()   # MES 주기와 화면의 주문 추가가 겹치지 않게
         self.sched = cfg.raw.get("scheduling") or {}
@@ -95,16 +96,27 @@ class MesService:
         self.repo.insert_orders(rows, lots, shipped)
 
     def release_due_orders(self, now: datetime) -> int:
-        """주문 시각이 지난 날의 ERP 주문을 아직 안 냈으면 낸다. 같은 날을 두 번 내지 않는다(주문 ID가 날짜로 정해짐)."""
+        """들어올 시각이 지난 ERP 주문을 아직 안 냈으면 낸다. 같은 주문을 두 번 내지 않는다(주문 ID가 날짜·순번으로 정해짐).
+        한 날의 주문은 시각 순으로 나가므로, 그날 마지막 주문이 이미 있으면 그날은 다 낸 것이다."""
         made = 0
         while True:
-            release, orders = erp.orders_for_day(self.cfg, self._next_day)
-            if release > now:
+            start, orders = erp.orders_for_day(self.cfg, self._next_day)
+            if start > now:
                 return made
-            if orders and not self.repo.order_exists(orders[0].order_id):
-                self._accept(orders, "erp")
-                made += len(orders)
-                log.info("ERP 주문 %d건 (%s)", len(orders), release.date())
+            due = [o for o in orders if o.created_ts <= now and o.order_id not in self._released]
+            whole_day = len(due) == len(orders) and not self._released
+            if whole_day and orders and self.repo.order_exists(orders[-1].order_id):
+                new = []
+            else:
+                new = [o for o in due if not self.repo.order_exists(o.order_id)]
+            if new:
+                self._accept(new, "erp")
+                made += len(new)
+                log.info("ERP 주문 %d건 (%s)", len(new), now)
+            if len(due) + len(self._released) < len(orders):   # 그날 주문이 아직 남았다
+                self._released.update(o.order_id for o in due)
+                return made
+            self._released.clear()
             self._next_day += 1
 
     def add_order(self, now: datetime, customer: str, product: str, qty: int, due_days: float) -> str:

@@ -5,7 +5,7 @@ import pytest
 from ml.features import HourlyBuilder
 from ml.model import PdmModel, score_all
 
-from backend.history import simulate
+from backend.history import history_config, simulate
 from simulator import config
 
 DAYS = 60
@@ -21,7 +21,7 @@ def _train(cfg):
 
 @pytest.fixture(scope="module")
 def trained():
-    cfg = config.load()
+    cfg = history_config(config.load())   # 실제 학습 데이터(과거 데이터)와 같은 배정 방식(EDD, 결정 0023)
     b, model = _train(cfg)
     return cfg, b, model, score_all(model, b.rows)
 

@@ -18,7 +18,9 @@ if ADMIN_URL:
     from backend.service import MesService
     from simulator import config
 
-    CFG = config.load()
+    REAL = config.load()
+    # 주문 시각 외의 것을 보는 시험은 그날 주문이 08:00에 한꺼번에 들어오는 설정으로 한다(시간대를 1분으로)
+    CFG = config.parse({**REAL.raw, "orders": {**REAL.raw["orders"], "hours": ["08:00", "08:01"]}})
     T0 = CFG.start_time
     OID = f"M{T0:%Y%m%d}"   # 그날 첫 주문 번호 앞부분(시뮬레이션 0시 = 과거 데이터 시작일)
     TABLES = "machine_event, work_order, product_lot, purchase_order, customer_order, sim_clock, sim_truth, schedule_run"
@@ -100,6 +102,28 @@ def test_initial_stock_and_daily_orders_once(env):
     for o in day0:
         assert sql(url, "SELECT sum(qty) FROM product_lot WHERE order_id = %s", (o.order_id,))[0][0] == \
             erp.make_qty(o.qty, 0.02)
+
+
+def test_orders_arrive_one_by_one_during_the_day(db):
+    """실제 설정: 주문마다 08:00~18:00 안의 제 시각에 들어온다. 시각이 지난 주문만, 한 번씩."""
+    url, repo = db
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute(f"TRUNCATE {TABLES}")
+    svc = MesService(config.parse({**REAL.raw, "scheduling": {"method": "fifo"}}), repo, FakeCommander())
+    _, day0 = erp.orders_for_day(REAL, 0)
+    seen = []
+    for k in range(0, 11 * 60, 10):                         # 08:00부터 10분마다
+        now = T0 + timedelta(minutes=k)
+        svc.tick(now)
+        got = sql(url, "SELECT order_id, created_ts FROM customer_order ORDER BY order_id")
+        assert [r[0] for r in got] == [o.order_id for o in day0 if o.created_ts <= now]
+        assert all(r[1] == o.created_ts for r, o in zip(got, day0))   # 들어온 시각 = 주문 시각
+        seen.append(len(got))
+    assert seen[0] < len(day0) and seen[-1] == len(day0)    # 한꺼번에가 아니라 낮 동안 나눠 들어온다
+    assert len(set(seen)) > 3
+    # 백엔드를 다시 켜도(새 서비스) 이미 낸 주문을 또 내지 않는다
+    again = MesService(config.parse({**REAL.raw, "scheduling": {"method": "fifo"}}), repo, FakeCommander())
+    assert again.release_due_orders(T0 + timedelta(hours=11)) == 0
 
 
 def test_catch_up_missed_days(env):
@@ -224,7 +248,8 @@ def test_lost_work_order_is_sent_again_until_received(hold):
     url, repo, _, _ = hold
     clock = [0.0]
     cmd = AckCommander()
-    svc = MesService(CFG, repo, cmd)
+    # ERP 주문은 끈다: 같은 시각 ERP 주문이 많으면 직접 넣은 주문의 첫 작업지시가 바로 나가지 않을 수 있다
+    svc = MesService(config.parse({**CFG.raw, "orders": {**CFG.raw["orders"], "per_day": [0, 0]}}), repo, cmd)
     svc._mono = lambda: clock[0]
     svc.add_order(T0, "고객사1", "A", 30, 3)
     lost = {f"{OID}-01-L1-1"}                                # 첫 LOT의 선반 작업지시가 사라진다
