@@ -22,5 +22,6 @@
 ## 주의
 - DB는 2가 끝난 뒤 한 번만 다시 만든다: 백업 → 사용자 승인 → `docker compose down -v`. 지금 띄워 둔 컨테이너는 예전 코드다.
 - 공장은 켤 때 멈춰 있다(결정 0034). 직접 돌리려면 `/api/sim/pause`로 다시 흐르게 하고, `/api/viewer/heartbeat`를 30초마다 보낸다.
+- 관련 테스트는 `TEST_DATABASE_URL=postgresql://factory:factory@localhost:5432/postgres`를 붙여 DB 테스트까지 돌린다. 붙이지 않으면 DB 테스트를 건너뛰어 CI가 실패하고 사용자에게 메일이 간다(12/22에 실제로 생김, cb55f0f에서 고침). 전체 테스트(DB 포함)는 이제 약 5분 걸린다.
 - 단계마다 관련 테스트만 돌린다. 전체 테스트, `/check-done`, README 사진(docs/images/) 다시 찍기는 4까지 끝난 뒤 한 번에 한다.
 - CP-SAT은 주문이 들어올 때마다 돈다(하루 약 8번). 하루 180개를 넘게 주문하면 한 번에 1초 넘게 걸리고, 테스트가 10분을 넘는다.
